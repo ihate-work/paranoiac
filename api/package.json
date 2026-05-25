@@ -1,0 +1,28 @@
+{
+  "name": "@paranoiac/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit",
+    "test": "vitest run",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate:local": "wrangler d1 migrations apply paranoiac --local",
+    "db:migrate": "wrangler d1 migrations apply paranoiac --remote"
+  },
+  "dependencies": {
+    "@paranoiac/shared": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "hono": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "drizzle-kit": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  }
+}

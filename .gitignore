@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.wrangler/
+*.local
+.dev.vars
+.env
+*.pem
+drizzle/
+.chrome/

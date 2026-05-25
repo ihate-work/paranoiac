@@ -45,7 +45,7 @@ A `paranoiac` instance holds one or more secrets and never releases them. Caller
 
 For a request scoped to `owner/repo`:
 
-1. `paranoiac` signs a short-lived JWT with the App private key (`iss = app_id`, 10 min max). This JWT only authenticates *as the App* and cannot touch repo contents.
+1. `paranoiac` signs a short-lived JWT with the App private key (`iss = app_id`, 10 min max). This JWT only authenticates _as the App_ and cannot touch repo contents.
 2. It exchanges the JWT for an **installation access token** scoped to the requested repo(s) and permissions, via `POST /app/installations/{id}/access_tokens`. Github returns a `ghs_…` token valid for up to 1 hour.
 3. The caller uses the token (e.g. via a git credential helper, or with the GH CLI) until it expires.
 
@@ -71,20 +71,13 @@ tofu apply
 
 ## Code
 
-All code is a pnpm workspace.
+A pnpm workspace with three packages:
 
-### Frontend: preact
+- `shared/` — zod schemas and types shared by the api and webui.
+- `api/` — the token broker. [hono](https://hono.dev) on Cloudflare Workers (wrangler) or Node.js, [Drizzle ORM](https://orm.drizzle.team) over Cloudflare D1 for the audit log, and zod for request validation.
+- `webui/` — admin / audit UI built with [Vite](https://vite.dev), preact, and PrimeReact.
 
-- vite
-- preact
-- PrimeReact
-
-### API: hono (Cloudflare Workers or Node.js)
-
-- wrangler
-- hono with the Node.js adapter
-
-### Snippets
+See [AGENTS.md](./AGENTS.md) for local development.
 
 ## License
 

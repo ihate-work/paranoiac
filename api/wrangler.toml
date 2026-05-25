@@ -1,0 +1,16 @@
+name = "paranoiac"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Audit log. Create with: wrangler d1 create paranoiac
+[[d1_databases]]
+binding = "DB"
+database_name = "paranoiac"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "drizzle"
+
+# Github App private key is set as a secret, not committed:
+#   wrangler secret put GITHUB_APP_PRIVATE_KEY
+[vars]
+GITHUB_APP_ID = ""
