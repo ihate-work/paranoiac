@@ -1,0 +1,3 @@
+[submodule "vendor/mattp-skills"]
+	path = vendor/mattp-skills
+	url = https://github.com/mattpocock/skills
