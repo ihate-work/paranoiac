@@ -29,11 +29,30 @@ export const requestIdSchema = z.string().uuid();
 /** Unix seconds. H accepts a request only within [now-5min, now+60s]. */
 export const issuedAtSchema = z.number().int().positive();
 
-/** HMAC-SHA256 over the canonical request body, lower-hex. */
+/** HMAC-SHA256 lower-hex (64 chars). Used for request MAC and response tag. */
 export const macSchema = z.string().regex(/^[0-9a-f]{64}$/, "expected 64 lower-hex chars");
 
-/** base64 (std) blobs for AES-256-GCM. */
+/** base64 blob. */
 const b64 = z.string().min(1);
+
+/**
+ * Crypto contract (H ⇄ WI), so the bash `paranoiac` script and the webui agree.
+ * All keys are HKDF-SHA256 subkeys of the per-WI PSK (salt = "", distinct info):
+ *   k_auth = HKDF(psk, "paranoiac/v1/request-hmac")   — request MAC
+ *   k_enc  = HKDF(psk, "paranoiac/v1/response-enc")    — AES-256-CBC key
+ *   k_mac  = HKDF(psk, "paranoiac/v1/response-mac")    — response tag
+ *
+ * Request: payload = base64url(utf8(JSON.stringify(body)));
+ *          mac      = HMAC-SHA256(k_auth, payload).      // MAC over the b64 text
+ * Response (encrypt-then-MAC, openssl-CLI friendly):
+ *          ciphertext = AES-256-CBC(k_enc, iv, plaintext);
+ *          tag        = HMAC-SHA256(k_mac, `${iv}.${ciphertext}.${requestId}.${wiId}`).
+ */
+export const CRYPTO = {
+  hkdfRequestHmac: "paranoiac/v1/request-hmac",
+  hkdfResponseEnc: "paranoiac/v1/response-enc",
+  hkdfResponseMac: "paranoiac/v1/response-mac",
+} as const;
 
 /* ------------------------------------------------------------------ *
  * Provider scope — what token is being asked for
@@ -80,11 +99,26 @@ export const tokenRequestBodySchema = z.object({
   scope: scopeSchema,
 });
 
-/** What the WI POSTs to W. */
+/**
+ * What the WI POSTs to W. `payload` is `base64url(utf8(JSON.stringify(body)))`
+ * and `mac` is computed over that exact base64 string (no canonical-JSON
+ * dependency). Decode + validate with `decodeRequestPayload`.
+ */
 export const signedTokenRequestSchema = z.object({
-  body: tokenRequestBodySchema,
+  payload: z.string().min(1),
   mac: macSchema,
 });
+
+/** Decode a request `payload` and validate the inner body. Throws on bad shape. */
+export function decodeRequestPayload(payload: string): TokenRequestBody {
+  const json = new TextDecoder().decode(
+    Uint8Array.from(
+      atob(payload.replace(/-/g, "+").replace(/_/g, "/")),
+      (c: string) => c.charCodeAt(0),
+    ),
+  );
+  return tokenRequestBodySchema.parse(JSON.parse(json));
+}
 
 /* ------------------------------------------------------------------ *
  * 2. WI registration  (H → W)  — no PSK ever leaves H
@@ -115,6 +149,7 @@ export const wiDeregistrationSchema = z.object({
  * ------------------------------------------------------------------ */
 
 export const pendingRequestSchema = z.object({
+  /** The verbatim signed request, so H can re-verify the MAC over `payload`. */
   signed: signedTokenRequestSchema,
   /** W-observed metadata, shown to the human (W-asserted — see fork C caveat). */
   observedIp: z.string().optional(),
@@ -125,12 +160,18 @@ export const pendingRequestSchema = z.object({
  * 4. Outcome  (H → W → WI)
  * ------------------------------------------------------------------ */
 
-/** AES-256-GCM box the WI decrypts with a key derived from its PSK. */
+/**
+ * Encrypt-then-MAC box (AES-256-CBC + HMAC-SHA256) the WI opens with keys
+ * derived from its PSK. See the CRYPTO contract above. The WI MUST verify `tag`
+ * before decrypting.
+ */
 export const encryptedResponseSchema = z.object({
-  /** 96-bit IV, base64. */
+  /** 16-byte CBC IV, base64. */
   iv: b64,
-  /** ciphertext ‖ GCM tag, base64. AAD = `${requestId}:${wiId}`. */
+  /** AES-256-CBC ciphertext, base64. */
   ciphertext: b64,
+  /** HMAC-SHA256(k_mac, `${iv}.${ciphertext}.${requestId}.${wiId}`), lower-hex. */
+  tag: macSchema,
 });
 
 /**

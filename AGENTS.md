@@ -1,6 +1,7 @@
 # Development
 
-`paranoiac` is a pnpm workspace with three packages: `shared/`, `api/`, `webui/`.
+`paranoiac` is a pnpm workspace: `shared/`, `api/`, `webui/`, plus the
+`cli/paranoiac` bash workload-identity client.
 
 ## Prerequisites
 
@@ -15,9 +16,10 @@ pnpm install
 
 ## Layout
 
-- `shared/` — zod schemas and types shared by api and webui. No build step; consumed as TypeScript source.
-- `api/` — hono token broker. Drizzle ORM over Cloudflare D1 (audit log), zod for request validation. Runs on Cloudflare Workers via wrangler.
-- `webui/` — Vite + preact + PrimeReact UI.
+- `shared/` — zod schemas + the H⇄WI crypto contract. No build step; consumed as TypeScript source.
+- `api/` — hono **blind relay** + audit. Drizzle ORM over Cloudflare D1, zod for validation. Runs on Cloudflare Workers via wrangler. Holds no GitHub secret.
+- `webui/` — the device (H): Vite + preact + PrimeReact PWA (enrollment, approvals, workloads, audit). Crypto + flows in `src/lib/`, screens in `src/views/`.
+- `cli/paranoiac` — bash WI client (bash + openssl + curl + jq); interop test `make test-cli`.
 
 ## Common commands
 
@@ -26,7 +28,7 @@ Run from the repo root:
 ```sh
 pnpm typecheck          # typecheck every package
 pnpm dev:api            # wrangler dev  (http://localhost:8787)
-pnpm dev:webui          # vite dev      (proxies /token -> :8787)
+pnpm dev:webui          # vite dev      (proxies relay paths -> :8787)
 ```
 
 Per package: `pnpm --filter @paranoiac/api <script>` etc.
@@ -72,18 +74,25 @@ Chrome locks the profile directory.
 
 ## API (`api/`)
 
-The `/token` endpoint validates the request with `tokenRequestSchema` from `@paranoiac/shared`, then dispatches to a provider in `src/providers/`. Add a new token type by implementing the `Provider` interface and registering it in `src/index.ts`.
+`api/` is a **blind relay** (see [doc/milestone-v0.1.md](./doc/milestone-v0.1.md)),
+not a token minter. Endpoints (validated with schemas from `@paranoiac/shared`):
+`/wi/register`, `/wi/revoke`, `/request`, `/pending`, `/outcome`, `/response`,
+`/audit`, `/push/key`. It holds no GitHub secret — the private key lives only on
+the device (H), and the device mints tokens against GitHub directly.
 
 ### Local secrets
 
-Never commit secrets. For local `wrangler dev`, put them in `api/.dev.vars` (gitignored):
+Never commit secrets. The Worker's only secret is the VAPID key for WebPush.
+For local `wrangler dev`, put it in `api/.dev.vars` (gitignored):
 
 ```
-GITHUB_APP_ID="123456"
-GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n…"
+VAPID_PUBLIC_KEY="…"
+VAPID_PRIVATE_KEY="…"
 ```
 
-For deploys: `wrangler secret put GITHUB_APP_PRIVATE_KEY`.
+For deploys: `wrangler secret put VAPID_PRIVATE_KEY` (set `VAPID_PUBLIC_KEY` as a
+`[vars]` entry in `wrangler.toml`). The GitHub App key is enrolled into the webui
+device vault, never onto the Worker.
 
 ### Database (Drizzle + D1)
 
@@ -96,4 +105,4 @@ pnpm --filter @paranoiac/api db:migrate        # apply to remote D1
 
 ## WebUI (`webui/`)
 
-PrimeReact targets React, so `vite.config.ts` and `tsconfig.json` alias `react`/`react-dom` to `preact/compat`. The dev server proxies `/token` to the local api worker.
+PrimeReact targets React, so `vite.config.ts` and `tsconfig.json` alias `react`/`react-dom` to `preact/compat`. The dev server proxies the relay paths (`/wi`, `/request`, `/pending`, `/outcome`, `/response`, `/audit`, `/push`) to the local api worker, and allows `?raw`-importing `cli/paranoiac` from the repo root.

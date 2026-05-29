@@ -1,7 +1,9 @@
 import { expect, test } from "vitest";
 import {
+  decodeRequestPayload,
   requestOutcomeSchema,
   signedTokenRequestSchema,
+  tokenRequestBodySchema,
   wiRegistrationSchema,
 } from "./index";
 
@@ -12,52 +14,45 @@ const validBody = {
   scope: { provider: "github-app" as const, owner: "acme", repo: "widgets" },
 };
 const mac = "a".repeat(64);
+const b64url = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const payloadOf = (body: unknown) => b64url(JSON.stringify(body));
 
-test("accepts a valid signed github-app request", () => {
-  const result = signedTokenRequestSchema.safeParse({ body: validBody, mac });
+test("accepts a valid signed request envelope", () => {
+  const result = signedTokenRequestSchema.safeParse({ payload: payloadOf(validBody), mac });
   expect(result.success).toBe(true);
-});
-
-test("accepts a request with explicit permissions + reason", () => {
-  const result = signedTokenRequestSchema.safeParse({
-    body: {
-      ...validBody,
-      reason: "git push to deploy branch",
-      scope: { ...validBody.scope, permissions: { contents: "write" } },
-    },
-    mac,
-  });
-  expect(result.success).toBe(true);
-});
-
-test("rejects an unknown provider in scope", () => {
-  const result = signedTokenRequestSchema.safeParse({
-    body: { ...validBody, scope: { provider: "nope", owner: "acme", repo: "widgets" } },
-    mac,
-  });
-  expect(result.success).toBe(false);
-});
-
-test("rejects a github-app scope missing repo", () => {
-  const result = signedTokenRequestSchema.safeParse({
-    body: { ...validBody, scope: { provider: "github-app", owner: "acme" } },
-    mac,
-  });
-  expect(result.success).toBe(false);
 });
 
 test("rejects a malformed mac", () => {
-  const result = signedTokenRequestSchema.safeParse({ body: validBody, mac: "tooshort" });
+  const result = signedTokenRequestSchema.safeParse({ payload: payloadOf(validBody), mac: "tooshort" });
   expect(result.success).toBe(false);
 });
 
-test("rejects an invalid permission level", () => {
-  const result = signedTokenRequestSchema.safeParse({
-    body: {
-      ...validBody,
-      scope: { ...validBody.scope, permissions: { contents: "superuser" } },
-    },
-    mac,
+test("decodeRequestPayload round-trips a valid body", () => {
+  const decoded = decodeRequestPayload(payloadOf({ ...validBody, reason: "git push deploy" }));
+  expect(decoded.scope.provider).toBe("github-app");
+  expect(decoded.reason).toBe("git push deploy");
+});
+
+test("body schema rejects an unknown provider in scope", () => {
+  const result = tokenRequestBodySchema.safeParse({
+    ...validBody,
+    scope: { provider: "nope", owner: "acme", repo: "widgets" },
+  });
+  expect(result.success).toBe(false);
+});
+
+test("body schema rejects a github-app scope missing repo", () => {
+  const result = tokenRequestBodySchema.safeParse({
+    ...validBody,
+    scope: { provider: "github-app", owner: "acme" },
+  });
+  expect(result.success).toBe(false);
+});
+
+test("body schema rejects an invalid permission level", () => {
+  const result = tokenRequestBodySchema.safeParse({
+    ...validBody,
+    scope: { ...validBody.scope, permissions: { contents: "superuser" } },
   });
   expect(result.success).toBe(false);
 });
@@ -81,7 +76,7 @@ test("issued outcome carries an encrypted response; denied does not", () => {
     status: "issued",
     wiId: "wi_abcd1234",
     requestId: validBody.requestId,
-    response: { iv: "aXY=", ciphertext: "Y3Q=" },
+    response: { iv: "aXY=", ciphertext: "Y3Q=", tag: "b".repeat(64) },
   });
   expect(issued.success).toBe(true);
 

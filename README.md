@@ -16,9 +16,9 @@ Technically a token is still a secret you don't want to leak. Yet a stolen token
 
 - Keep a high-value secret stored securely, and let less-secured identities (a GH client controlled by an LLM Agent, or a shared PC) request short-lived scoped tokens instead. Github App tokens can be used as a git credential helper, or with the GH CLI.
 - Fully auditable
-- Optional 2FA : WebAuthn
-- Push notification (WebPush)
-- Pluggable providers — add a new token type without touching the auth, audit, or notification layers.
+- Passwordless by design — a WebAuthn passkey is the identity and gates every issuance; the secret is decrypted on-device only behind a passkey tap.
+- Push notification (WebPush) — the device is nudged to approve a pending request.
+- Pluggable providers — add a new token type without touching the relay, audit, or notification layers.
 
 ## Supported providers
 
@@ -26,28 +26,53 @@ Technically a token is still a secret you don't want to leak. Yet a stolen token
 
 More providers (other Git hosts, cloud IAM, registry credentials, …) can be added by implementing the provider interface.
 
-## Supported Secret sources
+## Where the secret lives
 
-- env variable
-- yaml file
-- static file
+In v0.1 the GitHub App private key is **enrolled into the device vault** (pasted
+once into the webui) and stored encrypted under a passkey via the WebAuthn PRF
+extension. It never leaves the device in plaintext and is never held by any
+server. Losing the device / clearing browser storage means re-enrolling from the
+original `.pem`.
 
 ## How it works
 
-A `paranoiac` instance holds one or more secrets and never releases them. Callers ask for tokens; `paranoiac` authenticates them, then delegates to a provider to mint a narrowly-scoped token on demand.
+> The v0.1 architecture is **device-bound**: the high-value secret never lives on
+> any server. See [doc/milestone-v0.1.md](./doc/milestone-v0.1.md) for the full
+> design and the decisions behind it.
 
-1. A workload identity requests a token, naming the provider and the scope it wants. `paranoiac` authenticates the caller — by default against an allowlist, optionally with WebAuthn 2FA — and rejects anything off the list.
-2. The matching provider mints a fresh, scope-limited token from its secret (see below).
-3. The token is returned to the caller; the request is logged for audit and may trigger a WebPush notification.
-4. The caller uses the token until it expires.
+Three actors:
+
+- **Device (H)** — a webui/PWA on the operator's device. Holds the GitHub App
+  private key, **encrypted at rest under a passkey** (WebAuthn PRF). A human
+  approves each token issuance with a passkey tap.
+- **Workload Identity (WI)** — the thing that uses the token (an agent, a CI
+  runner, a shared PC). A generated `paranoiac` bash script holding a per-WI
+  shared secret.
+- **Worker (W)** — a **blind relay** + audit log. It never sees the private key,
+  the app-JWT, the shared secret, or the plaintext token — only ciphertext and
+  routing/audit metadata.
+
+1. A WI runs `paranoiac request-github-token --owner O --repo R`; the script
+   HMAC-signs the request and sends it to W, which queues it and WebPush-nudges
+   the device.
+2. The human reviews the request and taps their passkey. That decrypts the
+   private key on-device, which signs a ≤2-minute app-JWT.
+3. The device calls GitHub **directly** to mint an installation token scoped to
+   the single repo (default `contents: read`), encrypts it to the WI's secret,
+   and hands the ciphertext to W.
+4. The WI polls W, decrypts the token, and uses it until it expires.
 
 ### Github App provider
 
-For a request scoped to `owner/repo`:
+For a request scoped to `owner/repo`, the **device** (never the server):
 
-1. `paranoiac` signs a short-lived JWT with the App private key (`iss = app_id`, 10 min max). This JWT only authenticates _as the App_ and cannot touch repo contents.
-2. It exchanges the JWT for an **installation access token** scoped to the requested repo(s) and permissions, via `POST /app/installations/{id}/access_tokens`. Github returns a `ghs_…` token valid for up to 1 hour.
-3. The caller uses the token (e.g. via a git credential helper, or with the GH CLI) until it expires.
+1. Signs a short-lived JWT with the App private key (`iss = app_id`, ≤2 min).
+   This JWT only authenticates _as the App_.
+2. Exchanges it for an **installation access token** scoped to the requested
+   repo + permissions, via `POST /app/installations/{id}/access_tokens`. Github
+   returns a `ghs_…` token valid for up to 1 hour.
+3. Encrypts the token to the requesting WI; only that WI can decrypt and use it
+   (e.g. via a git credential helper, or with the GH CLI) until it expires.
 
 ## How to deploy for yourself
 
@@ -58,7 +83,15 @@ pnpm install
 pnpm wrangler deploy
 ```
 
-Set the Github App private key and identity config as Wrangler secrets / vars before deploying.
+The Worker is a blind relay and holds **no** GitHub secret. The only secret it
+needs is a VAPID private key for WebPush:
+
+```sh
+wrangler secret put VAPID_PRIVATE_KEY      # set VAPID_PUBLIC_KEY in wrangler.toml [vars]
+```
+
+The GitHub App private key is enrolled into the **device** later (via the webui),
+not configured on the Worker.
 
 ### Cloudflare Worker (terraform/tofu)
 
@@ -71,11 +104,12 @@ tofu apply
 
 ## Code
 
-A pnpm workspace with three packages:
+A pnpm workspace:
 
-- `shared/` — zod schemas and types shared by the api and webui.
-- `api/` — the token broker. [hono](https://hono.dev) on Cloudflare Workers (wrangler) or Node.js, [Drizzle ORM](https://orm.drizzle.team) over Cloudflare D1 for the audit log, and zod for request validation.
-- `webui/` — admin / audit UI built with [Vite](https://vite.dev), preact, and PrimeReact.
+- `shared/` — zod schemas + the H⇄WI crypto contract, shared by api and webui.
+- `api/` — the **blind relay** + audit log. [hono](https://hono.dev) on Cloudflare Workers (wrangler), [Drizzle ORM](https://orm.drizzle.team) over Cloudflare D1, zod for validation. Holds no GitHub secret.
+- `webui/` — the device (H): enrollment, approvals, workload management, and audit. [Vite](https://vite.dev) + preact + PrimeReact, as an installable PWA.
+- `cli/paranoiac` — the bash workload-identity client (generated per WI by the webui); depends only on bash, openssl, curl, jq.
 
 See [AGENTS.md](./AGENTS.md) for local development.
 

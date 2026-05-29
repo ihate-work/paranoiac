@@ -1,0 +1,11 @@
+{
+  "name": "paranoiac",
+  "short_name": "paranoiac",
+  "description": "Zero-trust GitHub App token broker",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "icons": []
+}

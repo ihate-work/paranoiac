@@ -10,7 +10,12 @@ database_name = "paranoiac"
 database_id = "REPLACE_WITH_D1_DATABASE_ID"
 migrations_dir = "drizzle"
 
-# Github App private key is set as a secret, not committed:
-#   wrangler secret put GITHUB_APP_PRIVATE_KEY
+# W is a blind relay and holds NO GitHub secret. The GitHub App private key
+# lives only on the device (H), PRF-encrypted. See doc/milestone-v0.1.md.
+#
+# The only operational secret is the VAPID private key for WebPush tickles
+# (not mint-capable). Set it as a secret, not committed:
+#   wrangler secret put VAPID_PRIVATE_KEY
 [vars]
-GITHUB_APP_ID = ""
+VAPID_PUBLIC_KEY = ""
+VAPID_SUBJECT = "mailto:admin@paranoiac"

@@ -4,8 +4,17 @@ Goal: a human, holding a passkey, can mint a short-lived GitHub App
 **installation access token** (`ghs_…`) scoped to a repo — without any server
 ever holding the App's RSA private key in plaintext.
 
-Status: **design / grilling in progress.** Decisions below are being resolved
-one fork at a time; open questions are marked `OPEN`.
+Status: **design locked + implemented.** All forks below are resolved. The code
+(shared schemas, the blind-relay Worker, the bash WI client, and the webui
+device app) is built; everything headless-verifiable is tested, and the
+device-only parts (WebAuthn/PRF, real GitHub mint, push) typecheck and bundle
+but need a real device to exercise end-to-end.
+
+> Historical note: this doc was written as a running grilling log. A few early
+> sections describe ideas later revised — most notably the WI used an asymmetric
+> keypair and AES-GCM in early drafts, but the **locked** design is a **symmetric
+> per-WI PSK with AES-256-CBC + HMAC** (openssl-native); see fork M. Where an
+> early section and a Resolved/§M entry disagree, the Resolved entry wins.
 
 ## Trust model (LOCKED)
 
@@ -43,23 +52,24 @@ v0.1 spans three actors:
 - **Device (H)** — handheld browser/PWA. Holds the passkey + PRF-encrypted PEM
   (IndexedDB). The human **approver**. Also performs the GitHub exchange.
 - **Workload Identity (WI)** — the consumer that actually uses the token (LLM
-  agent / shared-PC git client). Has its own keypair `(WI_pub, WI_priv)`.
-  Registered & authorized via H after enrollment.
+  agent / shared-PC git client). Holds a **per-WI symmetric secret (PSK)**,
+  generated on H at registration and baked into its `paranoiac` script. (Early
+  drafts used an asymmetric keypair; the locked design is the PSK — see fork M.)
 - **Worker (W)** — **blind** relay + metadata audit. Holds nothing secret; sees
   only ciphertext + routing/audit metadata.
 
-WI keypair does two jobs: (1) **sign** its request so H can verify it came from
-an authorized WI; (2) be the **encryption target** so only the WI can decrypt
-the granted token.
+The PSK does two jobs (via distinct HKDF subkeys): (1) **HMAC** its request so H
+can verify it came from an authorized WI; (2) **AES-256-CBC + HMAC** the granted
+token so only that WI can decrypt it.
 
 End-to-end flow:
 
 ```
-WI:  build {owner,repo,perms,WI_pub,nonce}, sign w/ WI_priv ──► W (queue) ──WebPush──► H
-H:   verify req sig vs registered WI_pub → human taps passkey → PRF → decrypt PEM
+WI:  build {owner,repo,perms,requestId,issuedAt}, HMAC w/ k_auth ──► W (queue) ──WebPush──► H
+H:   verify req HMAC → human taps passkey → PRF → decrypt vault (PEM + PSKs)
 H:   sign ≤2min app-JWT → GET /repos/{o}/{r}/installation → POST .../access_tokens (direct to GitHub)
-H:   encrypt {ghs_…, expiresAt} to WI_pub ──► W (relay + audit: WI, scope, outcome — NOT token) ──► WI
-WI:  decrypt with WI_priv → use ghs_… token
+H:   encrypt-then-MAC {ghs_…, expiresAt} to the PSK ──► W (relay + audit: WI, scope, outcome — NOT token) ──► WI
+WI:  verify tag, decrypt → use ghs_… token
 ```
 
 Key safety property: **the WI never receives the app-JWT** (which is
@@ -79,9 +89,8 @@ mint-capable for the App's whole footprint) — only the narrowly-scoped `ghs_�
 - ✅ **I. Audit log** — LOCKED (recommendation), see Resolved.
 - ✅ **J. PRF-unsupported fallback** — LOCKED: block enrollment + guidance; no password fallback.
 - ✅ **K/L. Registration & relay transport** — LOCKED (recommendation), see Resolved.
-- ✅ **N. Per-WI scope binding** — LOCKED: none.
-- ✅ **M. WI crypto** — LOCKED: symmetric per-WI PSK (HMAC auth + AES-256-GCM
-  confidentiality), bash+openssl. See Resolved.
+- ✅ **M. WI crypto** — LOCKED: symmetric per-WI PSK; HMAC auth + AES-256-CBC +
+  HMAC (encrypt-then-MAC), bash+openssl. See Resolved §M.
 - ✅ **N. Per-WI scope binding** — LOCKED: none. Any registered WI may request any
   scope; the human's per-request approval tap is the only gate.
 
@@ -98,13 +107,25 @@ mint-capable for the App's whole footprint) — only the narrowly-scoped `ghs_�
 - The git-credential-helper shape (README goal) is a thin later wrapper around
   `request-github-token`; not required for v0.1.
 
-### M. WI crypto — symmetric PSK
+### M. WI crypto — symmetric PSK (REVISED — CBC+HMAC, openssl-native)
 
-- Per-WI **shared secret (PSK)** generated on H, baked into the script.
-  - **Request authenticity:** HMAC-SHA256 over the request body with the PSK; H
-    verifies before showing the human (forged requests dropped at H, never shown).
-  - **Token confidentiality from W:** AES-256-GCM under a key derived from the
-    PSK; H encrypts the granted token, WI decrypts. W never holds the PSK.
+- Per-WI **shared secret (PSK)**, 32 bytes, base64url, generated on H, baked into
+  the script. Three HKDF-SHA256 subkeys (salt `""`, distinct info labels) — see
+  `CRYPTO` in `shared/src/index.ts`:
+  `k_auth` (request MAC), `k_enc` (AES-256-CBC), `k_mac` (response tag).
+  - **Request authenticity:** the request body is base64url-encoded to a
+    `payload` string; `mac = HMAC-SHA256(k_auth, payload)`. MAC'ing the base64
+    text avoids any canonical-JSON dependency across bash/JS. H re-verifies over
+    the verbatim `payload` before showing the human.
+  - **Token confidentiality from W (encrypt-then-MAC):** `openssl` CLI cannot do
+    AES-GCM, so v0.1 uses **AES-256-CBC + HMAC-SHA256**:
+    `ciphertext = AES-256-CBC(k_enc, iv, plaintext)`,
+    `tag = HMAC(k_mac, "${iv}.${ciphertext}.${requestId}.${wiId}")`. The
+    `requestId/wiId` in the tag bind the response to the request (GCM-AAD's role).
+    WI verifies `tag` _before_ decrypting.
+  - **Interop verified:** WebCrypto (H) and openssl 3.x (WI) produce identical
+    HKDF/HMAC and round-trip CBC. Proven end-to-end by `make test-cli`
+    (`cli/test/roundtrip.sh` runs the real bash client against a WebCrypto broker).
 - W cannot verify requests (no PSK) ⇒ residual risk is queue spam to W / push
   spam attempts; mitigated by H dropping bad-HMAC requests + W rate limits.
 - **H-side storage:** a single **PRF-encrypted vault** in IndexedDB =
@@ -122,8 +143,8 @@ mint-capable for the App's whole footprint) — only the narrowly-scoped `ghs_�
 2. WI: `paranoiac request-github-token …` → build req, HMAC with psk → POST to W.
 3. W: store pending req under `wi_id`, WebPush → H. (W can't verify; just routes.)
 4. H: pull pending req → verify HMAC → human approves w/ passkey → decrypt vault
-   → sign app-JWT → exchange at GitHub → AES-GCM encrypt token under psk-derived
-   key → POST ciphertext to W (+ audit metadata).
+   → sign app-JWT → exchange at GitHub → encrypt-then-MAC token under psk-derived
+   keys (AES-256-CBC + HMAC) → POST ciphertext to W (+ audit metadata).
 5. WI: poll W for response → decrypt → print/use token. W deletes after delivery/TTL.
 
 ### C. Enrollment flow (recommendation)
@@ -221,7 +242,7 @@ Replay defense = **TLS-to-W + a timestamp window.** No H-side dedup / single-use
   audit useful. Whoever breaches W learns repo names / permission patterns /
   timing, nothing mint-capable.
 - **The human is the semantic gate.** HMAC-valid only proves "something holding
-  this WI's PSK sent this" (the real workload *or* an attacker on that box). So
+  this WI's PSK sent this" (the real workload _or_ an attacker on that box). So
   the approval screen must support a real yes/no judgment.
 - **Request carries an optional human-readable `reason`** (inside the HMAC).
 - **Approval screen shows:** WI label, `owner/repo`, `permissions`, `issued_at`,
@@ -240,6 +261,34 @@ Replay defense = **TLS-to-W + a timestamp window.** No H-side dedup / single-use
 - **Script transfer:** the `paranoiac` script (carrying the PSK) is downloaded
   over HTTPS from the PWA and transferred to the WI box by the user (scp etc.);
   treat it like any credential file.
+
+### Relay auth — H↔W pull-token (LOCKED)
+
+H has no account, but must authenticate to W to pull its pending requests, post
+outcomes, and read audit. So `POST /wi/register` issues an opaque **pull-token**
+(returned once; W stores only its SHA-256 hash). H keeps it in the vault and
+sends it as `Authorization: Bearer` on `/pending`, `/outcome`, `/wi/revoke`,
+`/audit`. It is a **routing credential, not mint-capable** — same category as
+the VAPID key. The WI never receives it (the WI authenticates via its request
+HMAC, which only H verifies). `/request` (WI→W) and `/response` (WI←W) need no
+pull-token: the request HMAC and the unguessable `requestId` are the gates, and
+the response payload is encrypt-then-MAC (AES-256-CBC + HMAC) to the PSK.
+
+### Worker endpoints (IMPLEMENTED — `api/src/index.ts`)
+
+| Endpoint            | Actor | Auth                 | Purpose                                                |
+| ------------------- | ----- | -------------------- | ------------------------------------------------------ |
+| `POST /wi/register` | H     | —                    | register WI, store push sub, return pull-token         |
+| `POST /wi/revoke`   | H     | pull-token           | revoke WI + drop its pending                           |
+| `POST /request`     | WI    | HMAC (by H)          | submit signed request; coarse freshness gate; tickle H |
+| `GET /pending`      | H     | pull-token           | fetch pending requests for a wiId (+ prune)            |
+| `POST /outcome`     | H     | pull-token           | stash encrypted outcome + write audit + clear pending  |
+| `GET /response`     | WI    | requestId capability | poll outcome (202 until ready)                         |
+| `GET /audit`        | H     | pull-token           | recent audit rows (also feeds approval-screen history) |
+
+D1 schema (`api/src/db/schema.ts`, migration `drizzle/0000_*.sql`):
+`wi_registrations`, `pending_requests`, `responses`, `audit_log` — none hold
+mint-capable material. Tests cover the pre-DB validation/auth layer (7/7).
 
 ### NOTED EXCEPTION — W holds a VAPID key
 
@@ -271,13 +320,30 @@ mints). The device-bound, blind-relay model changes most of it:
   (issued/denied/error), `auditEntrySchema`. 8/8 tests pass; typecheck clean.
   (`api/` no longer compiles against these until the relay rewrite below — that
   breakage is expected and confined to the 3 files slated for replacement.)
-- **`webui/` (H — the heavy new surface):** enrollment (PEM + passkey/PRF +
-  vault), WI registration + script generation, pending-approval screen (verify
-  HMAC, show request, passkey tap), in-browser GitHub flow (JWT sign + exchange
-  + AES-GCM encrypt-to-PSK), audit viewer, WebPush subscription. Must be a PWA
-  for push + installability on a phone.
-- **New: `cli/` or generator** — the `paranoiac` bash script template the webui
-  fills in. Lives in repo for reference/testing even though it's emitted at runtime.
+- **`webui/` (H — the heavy new surface):**
+  - ✅ **Crypto core** (`src/lib/crypto.ts`): vault AES-GCM, HKDF subkeys,
+    request-MAC verify, CBC+HMAC response seal/open, PKCS#1→PKCS#8 + RS256 JWT.
+  - ✅ **Orchestration** (`src/lib/{github,flow,relay}.ts`): `mintInstallationToken`
+    (app-JWT → install lookup → access-token), `approveRequest`/`denyRequest`,
+    `generateWi`, `renderScript`, `RelayClient`. All with injectable `fetch`;
+    16 unit tests (incl. approve→seal→WI-open round-trip).
+  - ✅ **Device layer built (typechecks + bundles; runtime needs a real device):**
+    - `src/lib/webauthn.ts` — PRF enroll/assert (refuses if PRF absent, fork J).
+    - `src/lib/store.ts` — IndexedDB vault persistence.
+    - `src/lib/session.ts` — enroll/unlock/updateVault (keeps the AES key in
+      memory so adding/revoking a WI needs no extra tap).
+    - `src/lib/push.ts` + `public/sw.js` + `manifest.webmanifest` — WebPush
+      tickle + PWA; W serves the VAPID key at `GET /push/key`.
+    - `src/app.tsx` + `src/views/{Enroll,Approvals,Workloads,Audit}.tsx` — the
+      full UI, wired to the tested orchestration lib.
+  - ⬜ **Still requires a real device / GitHub App / HTTPS origin to verify
+    end-to-end** (passkey ceremony, real mint, push delivery). Not exercisable
+    headlessly; the e2e (`webui/test/e2e`) would need a virtual authenticator.
+- **`cli/` ✅ DONE** — `cli/paranoiac` is the bash WI client (template; the webui
+  fills `WI_ID`/`PSK`/`WORKER_URL`). Implements `request-github-token`
+  (build+sign request → submit → poll → verify tag → CBC-decrypt → print token).
+  Deps: bash, openssl ≥3, curl, jq. Interop test: `cli/test/roundtrip.sh`
+  (`make test-cli`).
 
 ## Open questions deferred past v0.1
 
@@ -295,8 +361,8 @@ mints). The device-bound, blind-relay model changes most of it:
   endpoints), so a browser can call GitHub directly.
 - On H: passkey + PRF → AES key → decrypt PEM → sign **short-TTL (≤1–2 min)**
   app-JWT (RS256, Web Crypto) → `GET /repos/{o}/{r}/installation` →
-  `POST /app/installations/{id}/access_tokens` → encrypt `{ghs_…, expiresAt}`
-  to `WI_pub` → hand ciphertext to W for relay.
+  `POST /app/installations/{id}/access_tokens` → encrypt-then-MAC
+  `{ghs_…, expiresAt}` to the WI's PSK → hand ciphertext to W for relay.
 - Implications:
   - `GITHUB_APP_PRIVATE_KEY` Wrangler secret is **removed**; the Worker holds no
     secret.

@@ -5,5 +5,4 @@ dist/
 .dev.vars
 .env
 *.pem
-drizzle/
 .chrome/

@@ -1,27 +1,53 @@
 import { expect, test } from "vitest";
 import app from "./index";
 
-const env = { DB: {}, GITHUB_APP_ID: "", GITHUB_APP_PRIVATE_KEY: "" } as unknown as Env;
+// These tests exercise the validation/routing layer that runs *before* any D1
+// access, so a stub env is enough. DB-backed flows are covered by integration
+// tests (miniflare) — not wired up in v0.1.
+const env = { DB: {}, VAPID_PUBLIC_KEY: "", VAPID_PRIVATE_KEY: "" } as unknown as Env;
 
-test("rejects a malformed body with 400", async () => {
-  const res = await app.request(
-    "/token",
-    { method: "POST", body: "not json" },
+const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+  app.request(
+    path,
+    { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) },
     env,
   );
+
+test("registration rejects a missing push subscription", async () => {
+  const res = await post("/wi/register", { wiId: "wi_abcd1234", label: "ci" });
   expect(res.status).toBe(400);
 });
 
-test("rejects an unknown provider with 400", async () => {
-  const res = await app.request(
-    "/token",
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ provider: "nope", owner: "a", repo: "b" }),
-    },
-    env,
-  );
+const b64url = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+test("submit rejects a malformed signed request", async () => {
+  const res = await post("/request", { payload: "", mac: "nope" });
+  expect(res.status).toBe(400);
+});
+
+test("submit rejects a stale request before touching the DB", async () => {
+  const payload = b64url(JSON.stringify({
+    wiId: "wi_abcd1234",
+    requestId: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+    issuedAt: 1, // ancient
+    scope: { provider: "github-app", owner: "acme", repo: "widgets" },
+  }));
+  const res = await post("/request", { payload, mac: "a".repeat(64) });
+  expect(res.status).toBe(400);
+});
+
+test("revoke without a pull-token is unauthorized", async () => {
+  const res = await post("/wi/revoke", { wiId: "wi_abcd1234" });
+  expect(res.status).toBe(401);
+});
+
+test("pending requires a wiId", async () => {
+  const res = await app.request("/pending", { method: "GET" }, env);
+  expect(res.status).toBe(400);
+});
+
+test("response requires wiId and requestId", async () => {
+  const res = await app.request("/response?wiId=wi_abcd1234", { method: "GET" }, env);
   expect(res.status).toBe(400);
 });
 

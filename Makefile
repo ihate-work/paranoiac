@@ -1,4 +1,4 @@
-.PHONY: install upgrade dev test e2e e2e-headless mcp
+.PHONY: install upgrade dev test test-cli e2e e2e-headless mcp
 
 install:
 	pnpm install
@@ -10,8 +10,12 @@ upgrade:
 dev:
 	pnpm --parallel --filter @paranoiac/api --filter @paranoiac/webui dev
 
-test:
+test: test-cli
 	pnpm -r test
+
+# Cross-language crypto interop: the bash WI client vs. a WebCrypto broker.
+test-cli:
+	bash cli/test/roundtrip.sh
 
 # Browser e2e tests against the pinned Chrome + in-repo profile. Headed by
 # default; `make e2e-headless` (or HEADLESS=1) runs without a window.

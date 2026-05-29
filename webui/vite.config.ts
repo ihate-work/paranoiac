@@ -15,9 +15,12 @@ export default defineConfig({
     dedupe: ["preact", "preact/compat"],
   },
   server: {
-    proxy: {
-      "/token": "http://localhost:8787",
-    },
+    // Allow ?raw-importing the canonical cli/paranoiac template (repo root).
+    fs: { allow: [".."] },
+    // Proxy the relay endpoints to the local Worker (wrangler dev on :8787).
+    proxy: Object.fromEntries(
+      ["/wi", "/request", "/pending", "/outcome", "/response", "/audit", "/push"].map((p) => [p, "http://localhost:8787"]),
+    ),
   },
   test: {
     environment: "jsdom",

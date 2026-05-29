@@ -1,4 +1,9 @@
 {
   "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    // shared runs in both the Worker and the browser; WebWorker provides the
+    // web globals it uses (atob/btoa, TextEncoder/TextDecoder) without full DOM.
+    "lib": ["ES2022", "WebWorker"]
+  },
   "include": ["src"]
 }
