@@ -144,8 +144,56 @@ decrypt_and_print() {
   echo "paranoiac: token expires at $(printf %s "$plaintext" | jq -r '.expiresAt')" >&2
 }
 
+# ---- git credential helper --------------------------------------------------
+# Speaks the git credential protocol for github.com over HTTPS. Git appends the
+# action (get|store|erase) as the last argument and sends key=value lines on
+# stdin. Git only sends `path` when credential.useHttpPath=true, which is needed
+# to scope the token to one repo.
+cmd_git_credential() {
+  local perm_args=() action=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --perm) perm_args+=("--perm" "$2"); shift 2 ;;
+      get|store|erase) action="$1"; shift ;;
+      *) die "git-credential: unknown argument: $1" ;;
+    esac
+  done
+  case "$action" in
+    get) ;;
+    store|erase) cat >/dev/null; return 0 ;;  # nothing persisted: tokens are short-lived
+    *) die "usage: paranoiac git-credential [--perm k=v]... get|store|erase" ;;
+  esac
+
+  local protocol="" host="" path="" key="" value=""
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    [ -z "$key" ] && break
+    case "$key" in
+      protocol) protocol="$value" ;;
+      host) host="$value" ;;
+      path) path="$value" ;;
+    esac
+  done
+
+  # Not github.com over HTTPS: stay silent so git falls through to other helpers.
+  [ "$protocol" = https ] && [ "$host" = github.com ] || return 0
+
+  path="${path%.git}"
+  path="${path%/}"
+  local owner="${path%%/*}" repo="${path#*/}"
+  if [ -z "$owner" ] || [ -z "$repo" ] || [ "$repo" = "$path" ] || [ "$repo" != "${repo#*/}" ]; then
+    die "git-credential: no owner/repo in credential path (run: git config credential.useHttpPath true)"
+  fi
+
+  local token
+  token="$(cmd_request_github_token --owner "$owner" --repo "$repo" \
+    ${perm_args[@]+"${perm_args[@]}"} --reason "git credential helper")" \
+    || die "git-credential: no token issued for $owner/$repo"
+  printf 'username=x-access-token\npassword=%s\n' "$token"
+}
+
 case "${1:-}" in
   request-github-token) shift; cmd_request_github_token "$@" ;;
+  git-credential) shift; cmd_git_credential "$@" ;;
   ""|-h|--help)
     cat >&2 <<'USAGE'
 paranoiac — request a short-lived, scoped GitHub token (requires human approval)
@@ -155,6 +203,11 @@ paranoiac — request a short-lived, scoped GitHub token (requires human approva
 
 Prints the token to stdout on success. Example:
   TOKEN=$(paranoiac request-github-token --owner acme --repo widgets)
+
+Git credential helper (github.com over HTTPS; paranoiac must be on PATH):
+  git config --global credential.useHttpPath true
+  git config --global credential.helper '!paranoiac git-credential'
+Add --perm contents=write to the helper for push access (default: contents=read).
 USAGE
     exit 1 ;;
   *) die "unknown command: $1 (try --help)" ;;

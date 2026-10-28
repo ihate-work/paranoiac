@@ -30,3 +30,33 @@ else
   echo "FAIL: expected '$EXPECTED', got '$OUT'" >&2
   exit 1
 fi
+
+# git credential helper, driven through `git credential fill` so git's own
+# protocol parsing is exercised. `path` is only sent with useHttpPath=true.
+HELPER="!$(pwd)/paranoiac git-credential"
+FILLED="$(printf 'protocol=https\nhost=github.com\npath=acme/widgets.git\n\n' \
+  | GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c "credential.helper=$HELPER" \
+    -c credential.useHttpPath=true credential fill)"
+if grep -qx 'username=x-access-token' <<<"$FILLED" && grep -qx 'password=ghs_TESTTOKEN_widgets' <<<"$FILLED"; then
+  echo "PASS: git credential fill returned the scoped token"
+else
+  echo "FAIL: git credential fill output: $FILLED" >&2
+  exit 1
+fi
+
+# Non-github.com hosts must produce no output so git falls through to other helpers.
+NON_GH="$(printf 'protocol=https\nhost=gitlab.com\npath=acme/widgets.git\n\n' | ./paranoiac git-credential get)"
+if [ -z "$NON_GH" ]; then
+  echo "PASS: non-github.com host yields no credentials"
+else
+  echo "FAIL: non-github.com host got credentials: $NON_GH" >&2
+  exit 1
+fi
+
+# A missing repo path must fail instead of requesting a token for no repo.
+if printf 'protocol=https\nhost=github.com\n\n' | ./paranoiac git-credential get 2>/dev/null; then
+  echo "FAIL: git-credential without a repo path should fail" >&2
+  exit 1
+else
+  echo "PASS: git-credential without a repo path fails"
+fi
