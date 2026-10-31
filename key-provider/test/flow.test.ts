@@ -44,18 +44,28 @@ test("verifyPending drops unknown consumers, bad MACs, junk and stale/future req
     ok: false,
     reason: /unknown consumer/,
   });
-  expect(await verifyPending(p({ ...good.signed, mac: "0".repeat(64) }), [consumer])).toMatchObject({
-    ok: false,
-    reason: /bad MAC/,
-  });
-  expect(await verifyPending(p({ payload: "###", mac: "0".repeat(64) }), [consumer])).toMatchObject({
-    ok: false,
-    reason: /undecodable/,
-  });
+  expect(await verifyPending(p({ ...good.signed, mac: "0".repeat(64) }), [consumer])).toMatchObject(
+    {
+      ok: false,
+      reason: /bad MAC/,
+    },
+  );
+  expect(await verifyPending(p({ payload: "###", mac: "0".repeat(64) }), [consumer])).toMatchObject(
+    {
+      ok: false,
+      reason: /undecodable/,
+    },
+  );
   const stale = await signedRequest(consumer, undefined, { issuedAt: NOW() - 400 });
-  expect(await verifyPending(p(stale.signed), [consumer])).toMatchObject({ ok: false, reason: /stale/ });
+  expect(await verifyPending(p(stale.signed), [consumer])).toMatchObject({
+    ok: false,
+    reason: /stale/,
+  });
   const future = await signedRequest(consumer, undefined, { issuedAt: NOW() + 120 });
-  expect(await verifyPending(p(future.signed), [consumer])).toMatchObject({ ok: false, reason: /stale/ });
+  expect(await verifyPending(p(future.signed), [consumer])).toMatchObject({
+    ok: false,
+    reason: /stale/,
+  });
 });
 
 test("scope tampering by a relay breaks the MAC", async () => {
@@ -63,7 +73,9 @@ test("scope tampering by a relay breaks the MAC", async () => {
   const { body, signed } = await signedRequest(consumer);
   const forged = { ...body, scope: { ...body.scope, repo: "secrets" } };
   const payload = Buffer.from(JSON.stringify(forged)).toString("base64url");
-  expect(await verifyPending({ signed: { payload, mac: signed.mac }, receivedAt: NOW() }, [consumer]))
+  expect(
+    await verifyPending({ signed: { payload, mac: signed.mac }, receivedAt: NOW() }, [consumer]),
+  )
     .toMatchObject({ ok: false });
 });
 
@@ -95,7 +107,12 @@ test("approve mints at GitHub with a verified JWT and seals the token to the con
   // another consumer's keys cannot open it
   const stranger = await makeConsumer();
   await expect(
-    openResponse(await deriveConsumerKeys(stranger.psk), out.response, v.request.body.requestId, consumer.consumerId),
+    openResponse(
+      await deriveConsumerKeys(stranger.psk),
+      out.response,
+      v.request.body.requestId,
+      consumer.consumerId,
+    ),
   ).rejects.toThrow();
 });
 

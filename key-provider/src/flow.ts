@@ -58,7 +58,13 @@ export async function verifyPending(
   }
   return {
     ok: true,
-    request: { signed: p.signed, body, consumer, observedIp: p.observedIp, receivedAt: p.receivedAt },
+    request: {
+      signed: p.signed,
+      body,
+      consumer,
+      observedIp: p.observedIp,
+      receivedAt: p.receivedAt,
+    },
   };
 }
 
@@ -94,5 +100,10 @@ export function deny(req: VerifiedRequest): RequestOutcome {
 }
 
 export function errorOutcome(req: VerifiedRequest, detail: string): RequestOutcome {
-  return { status: "error", consumerId: req.body.consumerId, requestId: req.body.requestId, detail };
+  return {
+    status: "error",
+    consumerId: req.body.consumerId,
+    requestId: req.body.requestId,
+    detail,
+  };
 }

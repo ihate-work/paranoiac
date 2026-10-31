@@ -1,4 +1,5 @@
 import {
+  consumerDeregistrationSchema,
   decodeRequestPayload,
   enrollmentDecisionSchema,
   enrollmentRequestSchema,
@@ -6,7 +7,6 @@ import {
   providerRegistrationSchema,
   requestOutcomeSchema,
   signedTokenRequestSchema,
-  consumerDeregistrationSchema,
 } from "@paranoiac/shared";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
@@ -14,11 +14,11 @@ import { Hono } from "hono";
 import { providerIdOf, randomToken, sha256hex } from "./crypto";
 import {
   auditLog,
+  consumerRegistrations,
   enrollments,
   pendingRequests,
   providers,
   responses,
-  consumerRegistrations,
 } from "./db/schema";
 import { sendTickle } from "./push";
 
@@ -70,8 +70,9 @@ async function authProvider(c: { env: Env; req: { header(n: string): string | un
 
 /** The consumer registration for `consumerId`, only if it belongs to `providerId`. */
 async function ownedWi(db: ReturnType<typeof drizzle>, consumerId: string, providerId: string) {
-  const reg =
-    (await db.select().from(consumerRegistrations).where(eq(consumerRegistrations.consumerId, consumerId)).limit(1))[0];
+  const reg = (await db.select().from(consumerRegistrations).where(
+    eq(consumerRegistrations.consumerId, consumerId),
+  ).limit(1))[0];
   return reg && reg.providerId === providerId ? reg : null;
 }
 
@@ -204,8 +205,9 @@ app.post("/enroll/decision", async (c) => {
     return c.json({ ok: true });
   }
 
-  const taken =
-    (await db.select().from(consumerRegistrations).where(eq(consumerRegistrations.consumerId, d.consumerId)).limit(1))[0];
+  const taken = (await db.select().from(consumerRegistrations).where(
+    eq(consumerRegistrations.consumerId, d.consumerId),
+  ).limit(1))[0];
   if (taken) return c.json({ error: "consumerId already in use" }, 409);
   await db.insert(consumerRegistrations).values({
     consumerId: d.consumerId,
@@ -263,10 +265,11 @@ app.post("/request", async (c) => {
   }
 
   const db = drizzle(c.env.DB);
-  const reg =
-    (await db.select().from(consumerRegistrations).where(eq(consumerRegistrations.consumerId, body.consumerId)).limit(1))[
-      0
-    ];
+  const reg = (await db.select().from(consumerRegistrations).where(
+    eq(consumerRegistrations.consumerId, body.consumerId),
+  ).limit(1))[
+    0
+  ];
   if (!reg || reg.revokedAt) return c.json({ error: "Unknown or revoked workload identity" }, 404);
 
   const observedIp = c.req.header("cf-connecting-ip") ?? undefined;
@@ -313,7 +316,9 @@ app.get("/pending", async (c) => {
       .where(eq(consumerRegistrations.providerId, provider.providerId));
     const consumerIds = mine.map((r) => r.consumerId);
     const reqRows = consumerIds.length
-      ? await db.select().from(pendingRequests).where(inArray(pendingRequests.consumerId, consumerIds))
+      ? await db.select().from(pendingRequests).where(
+        inArray(pendingRequests.consumerId, consumerIds),
+      )
       : [];
     const enrollRows = await db
       .select()

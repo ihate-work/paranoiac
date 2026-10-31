@@ -8,7 +8,11 @@ const env = { DB: {}, VAPID_PUBLIC_KEY: "", VAPID_PRIVATE_KEY: "" } as unknown a
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   app.request(
     path,
-    { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) },
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    },
     env,
   );
 
@@ -56,7 +60,10 @@ test("pending requires a provider pull-token", async () => {
 });
 
 test("enrollment decisions require a provider pull-token", async () => {
-  const res = await post("/enroll/decision", { status: "denied", enrollId: "f47ac10b-58cc-4372-a567-0e02b2c3d479" });
+  const res = await post("/enroll/decision", {
+    status: "denied",
+    enrollId: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+  });
   expect(res.status).toBe(401);
 });
 

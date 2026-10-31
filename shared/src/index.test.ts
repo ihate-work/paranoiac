@@ -1,12 +1,12 @@
 import { expect, test } from "vitest";
 import {
   decodeRequestPayload,
-  requestOutcomeSchema,
-  signedTokenRequestSchema,
-  tokenRequestBodySchema,
   enrollmentDecisionSchema,
   enrollmentRequestSchema,
   providerRegistrationSchema,
+  requestOutcomeSchema,
+  signedTokenRequestSchema,
+  tokenRequestBodySchema,
 } from "./index";
 
 const validBody = {
@@ -25,7 +25,10 @@ test("accepts a valid signed request envelope", () => {
 });
 
 test("rejects a malformed mac", () => {
-  const result = signedTokenRequestSchema.safeParse({ payload: payloadOf(validBody), mac: "tooshort" });
+  const result = signedTokenRequestSchema.safeParse({
+    payload: payloadOf(validBody),
+    mac: "tooshort",
+  });
   expect(result.success).toBe(false);
 });
 
@@ -84,7 +87,12 @@ test("an approved enrollment decision must carry consumerId and confirm", () => 
   expect(enrollmentDecisionSchema.safeParse({ ...base, status: "denied" }).success).toBe(true);
   expect(enrollmentDecisionSchema.safeParse({ ...base, status: "approved" }).success).toBe(false);
   expect(
-    enrollmentDecisionSchema.safeParse({ ...base, status: "approved", consumerId: "c_abcd1234", confirm: mac }).success,
+    enrollmentDecisionSchema.safeParse({
+      ...base,
+      status: "approved",
+      consumerId: "c_abcd1234",
+      confirm: mac,
+    }).success,
   ).toBe(true);
 });
 

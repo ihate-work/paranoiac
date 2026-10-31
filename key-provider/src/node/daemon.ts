@@ -324,7 +324,9 @@ export class Daemon {
     if (matches.length === 0) throw new Error(`no consumer matches "${ref}"`);
     if (matches.length > 1) {
       throw new Error(
-        `label "${ref}" is ambiguous; use a consumerId: ${matches.map((m) => m.consumerId).join(", ")}`,
+        `label "${ref}" is ambiguous; use a consumerId: ${
+          matches.map((m) => m.consumerId).join(", ")
+        }`,
       );
     }
     const consumer = matches[0]!;
@@ -334,11 +336,16 @@ export class Daemon {
       // 404 = the relay never had it / already revoked; the local removal is what matters.
       if (!(err instanceof Error) || !/\(404\)/.test(err.message)) throw err;
     }
-    const next: State = { ...this.state, consumers: this.state.consumers.filter((w) => w.consumerId !== consumer.consumerId) };
+    const next: State = {
+      ...this.state,
+      consumers: this.state.consumers.filter((w) => w.consumerId !== consumer.consumerId),
+    };
     this.d.state.save(next);
     this.state = next;
     for (const [n, item] of this.items) {
-      if (item.kind === "request" && item.request.consumer.consumerId === consumer.consumerId) this.items.delete(n);
+      if (item.kind === "request" && item.request.consumer.consumerId === consumer.consumerId) {
+        this.items.delete(n);
+      }
     }
     return `revoked "${consumer.label}" (${consumer.consumerId}); tokens already issued live until they expire`;
   }

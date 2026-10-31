@@ -21,12 +21,12 @@ a local D1 instead).
 
 ## Vocabulary
 
-| v0.1 term       | v0.2 term               | Notes                                                           |
-| --------------- | ----------------------- | --------------------------------------------------------------- |
-| H (device)      | **key-provider** (role) | Holds the key, approves, mints. The webui _was_ the only one.   |
-| WI (workload)   | **key-consumer** (role) | Runs the bash client. Wire field `wiId` was renamed `consumerId` (v0.2.1). |
-| `cli/paranoiac`  | `key-consumer/cmiw`    | Renamed after the spike (v0.2.1); identity dir stays `~/.config/paranoiac`. |
-| `api/` (W)      | W, unchanged in role    | Still a blind relay.                                            |
+| v0.1 term       | v0.2 term               | Notes                                                                       |
+| --------------- | ----------------------- | --------------------------------------------------------------------------- |
+| H (device)      | **key-provider** (role) | Holds the key, approves, mints. The webui _was_ the only one.               |
+| WI (workload)   | **key-consumer** (role) | Runs the bash client. Wire field `wiId` was renamed `consumerId` (v0.2.1).  |
+| `cli/paranoiac` | `key-consumer/cmiw`     | Renamed after the spike (v0.2.1); identity dir stays `~/.config/paranoiac`. |
+| `api/` (W)      | W, unchanged in role    | Still a blind relay.                                                        |
 
 Wire names (`consumerId`, `consumer_registrations`, …) are **not** renamed here; that churn
 belongs with the `cmiw` rename.
@@ -168,12 +168,12 @@ leak; the interactive fingerprint already gates).
 | `POST /enroll`            | consumer | —           | queue an enrollment request                                                                 |
 | `GET /enroll/response`    | consumer | enrollId    | poll the decision (202 until ready)                                                         |
 | `GET /pending?wait=N`     | provider | pull-token  | **aggregate** long-poll (≤25 s): `{requests, enrollments}` for all the provider's consumers |
-| `POST /enroll/decision`   | provider | pull-token  | approve/deny; on approve registers `consumerId` → provider                                        |
-| `POST /request`           | consumer | HMAC (by P) | unchanged; routes via `consumerId` → provider                                                     |
-| `POST /outcome`           | provider | pull-token  | unchanged, but the `consumerId` must belong to the caller                                         |
+| `POST /enroll/decision`   | provider | pull-token  | approve/deny; on approve registers `consumerId` → provider                                  |
+| `POST /request`           | consumer | HMAC (by P) | unchanged; routes via `consumerId` → provider                                               |
+| `POST /outcome`           | provider | pull-token  | unchanged, but the `consumerId` must belong to the caller                                   |
 | `GET /response`           | consumer | requestId   | unchanged                                                                                   |
-| `POST /consumer/revoke`         | provider | pull-token  | revoke one consumer                                                                         |
-| `GET /audit`              | provider | pull-token  | rows for the provider's consumers (optional `consumerId`)                                         |
+| `POST /consumer/revoke`   | provider | pull-token  | revoke one consumer                                                                         |
+| `GET /audit`              | provider | pull-token  | rows for the provider's consumers (optional `consumerId`)                                   |
 
 Tables: `providers`, `consumer_registrations` (now keyed to `provider_id`, no push
 sub), `enrollments`, plus the existing `pending_requests`, `responses`,

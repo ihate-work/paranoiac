@@ -179,7 +179,8 @@ export class Repl {
         const consumers = this.daemon.consumers;
         out(
           consumers.length
-            ? consumers.map((w) => `${w.consumerId}  "${w.label}"  enrolled ${w.enrolledAt ?? "?"}`).join("\n")
+            ? consumers.map((w) => `${w.consumerId}  "${w.label}"  enrolled ${w.enrolledAt ?? "?"}`)
+              .join("\n")
             : "(no consumers enrolled)",
         );
         return true;

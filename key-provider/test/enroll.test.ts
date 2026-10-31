@@ -106,7 +106,9 @@ test("confirmation is bound to the enrollment and the consumerId", async () => {
   await expect(
     consumerFinish({ ...base, enrollId: id, consumerId: "c_someoneelse01", confirm: a.confirm }),
   ).rejects.toThrow(/confirmation/);
-  await expect(consumerFinish({ ...base, enrollId: enrollId(), consumerId: a.consumerId, confirm: a.confirm }))
+  await expect(
+    consumerFinish({ ...base, enrollId: enrollId(), consumerId: a.consumerId, confirm: a.confirm }),
+  )
     .rejects.toThrow(/confirmation/);
 });
 

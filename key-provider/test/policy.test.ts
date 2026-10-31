@@ -70,7 +70,12 @@ test("first match wins: an explicit deny before a broad allow", () => {
 
 test("a consumer pin disambiguates same-label consumers", () => {
   const p = policy({
-    rules: [{ label: "devbox", consumerId: "c_aaaaaaaaaaaa", provider: "github-app", repos: ["acme/*"] }],
+    rules: [{
+      label: "devbox",
+      consumerId: "c_aaaaaaaaaaaa",
+      provider: "github-app",
+      repos: ["acme/*"],
+    }],
   });
   expect(evaluate(p, who, scope("w")).action).toBe("allow");
   expect(evaluate(p, { ...who, consumerId: "c_bbbbbbbbbbbb" }, scope("w")).action).toBe("deny");

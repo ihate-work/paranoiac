@@ -73,7 +73,9 @@ export class ProviderRelay {
   }
 
   audit(limit = 20, consumerId?: string): Promise<AuditEntry[]> {
-    return this.get(`/audit?limit=${limit}${consumerId ? `&consumerId=${encodeURIComponent(consumerId)}` : ""}`);
+    return this.get(
+      `/audit?limit=${limit}${consumerId ? `&consumerId=${encodeURIComponent(consumerId)}` : ""}`,
+    );
   }
 }
 

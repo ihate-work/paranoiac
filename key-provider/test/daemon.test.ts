@@ -372,7 +372,8 @@ test("unverifiable requests never reach a human or the policy: bad MAC, unknown 
   const { signed } = await signedRequest(consumer);
   relay.requests.push({ signed: { ...signed, mac: "0".repeat(64) }, receivedAt: 1 });
   relay.requests.push({
-    signed: (await signedRequest({ ...consumer, consumerId: "c_unknown00001", psk: consumer.psk })).signed,
+    signed: (await signedRequest({ ...consumer, consumerId: "c_unknown00001", psk: consumer.psk }))
+      .signed,
     receivedAt: 1,
   });
   relay.requests.push({

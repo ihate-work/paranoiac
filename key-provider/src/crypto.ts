@@ -118,7 +118,10 @@ export async function openResponse<T = unknown>(
   requestId: string,
   consumerId: string,
 ): Promise<T> {
-  const expected = await hmacHex(keys.kMac, `${box.iv}.${box.ciphertext}.${requestId}.${consumerId}`);
+  const expected = await hmacHex(
+    keys.kMac,
+    `${box.iv}.${box.ciphertext}.${requestId}.${consumerId}`,
+  );
   if (!macEqual(expected, box.tag)) throw new Error("response tag mismatch");
   const k = await subtle.importKey("raw", ab(keys.kEnc), { name: "AES-CBC" }, false, ["decrypt"]);
   const pt = await subtle.decrypt(

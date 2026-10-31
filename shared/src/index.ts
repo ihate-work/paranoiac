@@ -140,10 +140,16 @@ export const pushSubscriptionSchema = z.object({
 });
 
 /** base64url (no padding) of a raw 32-byte X25519 public key. */
-export const x25519PublicKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/, "expected 32 bytes, base64url");
+export const x25519PublicKeySchema = z.string().regex(
+  /^[A-Za-z0-9_-]{43}$/,
+  "expected 32 bytes, base64url",
+);
 
 /** `b64url(SHA-256(provider public key)[0:16])`: pins the provider's key. */
-export const providerIdSchema = z.string().regex(/^[A-Za-z0-9_-]{22}$/, "expected 16 bytes, base64url");
+export const providerIdSchema = z.string().regex(
+  /^[A-Za-z0-9_-]{22}$/,
+  "expected 16 bytes, base64url",
+);
 
 export const enrollIdSchema = z.string().uuid();
 
