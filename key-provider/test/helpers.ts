@@ -1,0 +1,96 @@
+import { createPublicKey, createVerify, generateKeyPairSync } from "node:crypto";
+import { b64urlEncode, type ConsumerRecord, deriveWiKeys, signRequestPayload } from "../src";
+
+export function genRsa() {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs1", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  return { privateKeyPem: privateKey, publicKeyPem: publicKey };
+}
+
+export interface GithubCall {
+  url: string;
+  method: string;
+  body?: any;
+}
+
+/**
+ * A fake GitHub API (installation lookup + access_tokens) as a fetch. It
+ * **verifies the RS256 app-JWT** against `publicKeyPem`, so a wrong key, bad
+ * claims or an expired token fail like they would for real.
+ */
+export function fakeGithub(
+  publicKeyPem: string,
+  appId: string,
+  installations: Record<string, number>,
+) {
+  const calls: GithubCall[] = [];
+  const handler = async (input: string, init: RequestInit = {}): Promise<Response> => {
+    const url = new URL(input);
+    const method = init.method ?? "GET";
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url: url.pathname, method, body });
+    const j = (status: number, data: unknown) =>
+      new Response(JSON.stringify(data), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+
+    const auth = new Headers(init.headers).get("authorization") ?? "";
+    const jwt = auth.replace(/^Bearer /, "");
+    const [h, p, s] = jwt.split(".");
+    if (!h || !p || !s) return j(401, { message: "no jwt" });
+    const ok = createVerify("RSA-SHA256")
+      .update(`${h}.${p}`)
+      .verify(createPublicKey(publicKeyPem), Buffer.from(s, "base64url"));
+    if (!ok) return j(401, { message: "bad signature" });
+    const claims = JSON.parse(Buffer.from(p, "base64url").toString());
+    const now = Math.floor(Date.now() / 1000);
+    if (claims.iss !== appId || claims.exp < now || claims.exp - claims.iat > 660) {
+      return j(401, { message: "bad claims" });
+    }
+
+    const inst = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/installation$/);
+    if (inst) {
+      const id = installations[`${inst[1]}/${inst[2]}`];
+      return id ? j(200, { id }) : j(404, { message: "Not Found" });
+    }
+    const tok = url.pathname.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
+    if (tok && method === "POST") {
+      const repo = body?.repositories?.[0] ?? "none";
+      return j(201, {
+        token: `ghs_fake_${repo}_${Object.keys(body?.permissions ?? {}).join("+")}`,
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        permissions: body?.permissions,
+      });
+    }
+    return j(404, { message: "Not Found" });
+  };
+  return { fetch: handler, calls };
+}
+
+export async function makeConsumer(label = "devbox"): Promise<ConsumerRecord> {
+  return {
+    wiId: "wi_" + b64urlEncode(crypto.getRandomValues(new Uint8Array(12))),
+    psk: b64urlEncode(crypto.getRandomValues(new Uint8Array(32))),
+    label,
+  };
+}
+
+export async function signedRequest(
+  wi: ConsumerRecord,
+  scope: Record<string, unknown> = { provider: "github-app", owner: "acme", repo: "widgets" },
+  over: Record<string, unknown> = {},
+) {
+  const keys = await deriveWiKeys(wi.psk);
+  const body = {
+    wiId: wi.wiId,
+    requestId: crypto.randomUUID(),
+    issuedAt: Math.floor(Date.now() / 1000),
+    scope,
+    ...over,
+  };
+  return { body, signed: await signRequestPayload(keys.kAuth, body) };
+}

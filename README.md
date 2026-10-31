@@ -26,6 +26,15 @@ Technically a token is still a secret you don't want to leak. Yet a stolen token
 
 More providers (other Git hosts, cloud IAM, registry credentials, …) can be added by implementing the provider interface.
 
+## Headless key-provider (spike)
+
+A Node daemon can stand in for the browser device so the other half can be
+tested without a browser tab — **at the cost of the human-in-the-loop guarantee**
+(plaintext PEM on disk; `auto` mode mints with no human). Consumers enroll with
+`paranoiac enroll` (X25519 key agreement + a fingerprint you compare), and
+`paranoiac git-credential` plugs into git. See
+[doc/milestone-v0.2-key-provider.md](./doc/milestone-v0.2-key-provider.md).
+
 ## Where the secret lives
 
 In v0.1 the GitHub App private key is **enrolled into the device vault** (pasted

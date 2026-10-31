@@ -1,84 +1,235 @@
 import {
   decodeRequestPayload,
+  enrollmentDecisionSchema,
+  enrollmentRequestSchema,
+  providerIdSchema,
+  providerRegistrationSchema,
   requestOutcomeSchema,
   signedTokenRequestSchema,
   wiDeregistrationSchema,
-  wiRegistrationSchema,
 } from "@paranoiac/shared";
-import { and, desc, eq, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
-import { randomToken, sha256hex } from "./crypto";
-import { auditLog, pendingRequests, responses, wiRegistrations } from "./db/schema";
+import { providerIdOf, randomToken, sha256hex } from "./crypto";
+import {
+  auditLog,
+  enrollments,
+  pendingRequests,
+  providers,
+  responses,
+  wiRegistrations,
+} from "./db/schema";
 import { sendTickle } from "./push";
 
 /**
- * paranoiac Worker (W): a *blind* relay between workload identities (WI) and the
- * handheld approver (H). W never holds the PEM, app-JWT, PSK, or plaintext token.
+ * paranoiac Worker (W): a *blind* relay between key-consumers (WI) and
+ * key-providers (the webui device or the headless daemon). W never holds the
+ * PEM, app-JWT, PSK, or plaintext token. See doc/milestone-v0.2-key-provider.md.
  *
- *   WI → POST /request            (HMAC-signed; W can't forge or read secrets)
- *   H  → GET  /pending            (pull-token auth; W tickles H via WebPush)
- *   H  → POST /outcome            (pull-token auth; ciphertext is opaque to W)
- *   WI → GET  /response           (capability via unguessable requestId)
- *   H  → POST /wi/register        (issues a pull-token; stores push subscription)
- *   H  → POST /wi/revoke          (pull-token auth)
- *   H  → GET  /audit              (pull-token auth)
+ *   provider → POST /provider/register  (stores its X25519 key; issues a pull-token)
+ *   consumer → GET  /provider/:id       (fetch + pin the provider's key)
+ *   consumer → POST /enroll             (ask a provider to accept it)
+ *   consumer → GET  /enroll/response    (poll the decision; enrollId is the capability)
+ *   provider → GET  /pending?wait=N     (aggregate long-poll: requests + enrollments)
+ *   provider → POST /enroll/decision    (approve registers the wiId under the provider)
+ *   consumer → POST /request            (HMAC-signed; W can't forge or read secrets)
+ *   provider → POST /outcome            (ciphertext is opaque to W)
+ *   consumer → GET  /response           (capability via unguessable requestId)
+ *   provider → POST /wi/revoke, GET /audit
  */
 
 /** Requests/responses older than this (seconds) are pruned and rejected. */
 const FRESHNESS_WINDOW_S = 300;
 /** Tolerated forward clock skew for issuedAt. */
 const SKEW_S = 60;
+/** Enrollment requests (and their decisions) live this long. */
+const ENROLL_TTL_S = 600;
+/** Max enrollments a provider may have queued (spam bound; see v0.2 doc §5). */
+const MAX_PENDING_ENROLLMENTS = 20;
+/** Upper bound for the `/pending?wait=` long-poll, and its D1 polling step. */
+const MAX_WAIT_S = 25;
+const WAIT_STEP_MS = 1000;
 
 type Ctx = { Bindings: Env };
 
 const app = new Hono<Ctx>();
 
 const nowS = () => Math.floor(Date.now() / 1000);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Resolve and authenticate H for a wiId via the Bearer pull-token. */
-async function authWi(c: { env: Env; req: { header(n: string): string | undefined } }, wiId: string) {
+/** Authenticate a key-provider by its Bearer pull-token. */
+async function authProvider(c: { env: Env; req: { header(n: string): string | undefined } }) {
   const bearer = c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
   if (!bearer) return null;
   const db = drizzle(c.env.DB);
-  const reg = (await db.select().from(wiRegistrations).where(eq(wiRegistrations.wiId, wiId)).limit(1))[0];
-  if (!reg || reg.revokedAt) return null;
   const hash = await sha256hex(bearer);
-  // length-equal compare; hashes are fixed-width hex so this is constant-ish.
-  return hash === reg.pullTokenHash ? reg : null;
+  return (await db.select().from(providers).where(eq(providers.pullTokenHash, hash)).limit(1))[0]
+    ?? null;
 }
 
-/* ----------------------------- registration ----------------------------- */
+/** The consumer registration for `wiId`, only if it belongs to `providerId`. */
+async function ownedWi(db: ReturnType<typeof drizzle>, wiId: string, providerId: string) {
+  const reg =
+    (await db.select().from(wiRegistrations).where(eq(wiRegistrations.wiId, wiId)).limit(1))[0];
+  return reg && reg.providerId === providerId ? reg : null;
+}
 
-app.post("/wi/register", async (c) => {
-  const parsed = wiRegistrationSchema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) return c.json({ error: "Invalid registration", issues: parsed.error.issues }, 400);
-  const { wiId, label, pushSubscription } = parsed.data;
+/* ------------------------- provider registration ------------------------- */
+
+app.post("/provider/register", async (c) => {
+  const parsed = providerRegistrationSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: "Invalid registration", issues: parsed.error.issues }, 400);
+  }
+  const { publicKey, pushSubscription } = parsed.data;
+
+  const providerId = await providerIdOf(publicKey);
+  const db = drizzle(c.env.DB);
+  const existing =
+    (await db.select().from(providers).where(eq(providers.providerId, providerId)).limit(1))[0];
+  // First come, first served: the public key is not secret once registered, so a
+  // re-register must never be able to take over (rotate) an existing pull-token.
+  if (existing) return c.json({ error: "Provider already registered" }, 409);
+
+  const pullToken = randomToken();
+  await db.insert(providers).values({
+    providerId,
+    publicKey,
+    pushSubscription: pushSubscription ? JSON.stringify(pushSubscription) : null,
+    pullTokenHash: await sha256hex(pullToken),
+  });
+  // Returned once; the provider stores it. W keeps only the hash.
+  return c.json({ providerId, pullToken });
+});
+
+app.get("/provider/:id", async (c) => {
+  const id = providerIdSchema.safeParse(c.req.param("id"));
+  if (!id.success) return c.json({ error: "Invalid provider id" }, 400);
+  const db = drizzle(c.env.DB);
+  const row =
+    (await db.select().from(providers).where(eq(providers.providerId, id.data)).limit(1))[0];
+  if (!row) return c.json({ error: "Unknown provider" }, 404);
+  return c.json({ providerId: row.providerId, publicKey: row.publicKey });
+});
+
+/* ------------------------------ enrollment ------------------------------ */
+
+app.post("/enroll", async (c) => {
+  const parsed = enrollmentRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: "Invalid enrollment", issues: parsed.error.issues }, 400);
+  }
+  const e = parsed.data;
 
   const db = drizzle(c.env.DB);
-  const pullToken = randomToken();
-  const pullTokenHash = await sha256hex(pullToken);
+  const provider =
+    (await db.select().from(providers).where(eq(providers.providerId, e.providerId)).limit(1))[0];
+  if (!provider) return c.json({ error: "Unknown provider" }, 404);
 
-  // Upsert: re-registering a wiId rotates its pull-token and clears revocation.
+  const t = nowS();
+  await db.delete(enrollments).where(lt(enrollments.receivedAt, t - ENROLL_TTL_S));
+  const queued = await db
+    .select({ id: enrollments.enrollId })
+    .from(enrollments)
+    .where(and(eq(enrollments.providerId, e.providerId), eq(enrollments.status, "pending")));
+  if (queued.length >= MAX_PENDING_ENROLLMENTS) {
+    return c.json({ error: "Too many pending enrollments" }, 429);
+  }
+
   await db
-    .insert(wiRegistrations)
-    .values({ wiId, label, pushSubscription: JSON.stringify(pushSubscription), pullTokenHash, revokedAt: null })
-    .onConflictDoUpdate({
-      target: wiRegistrations.wiId,
-      set: { label, pushSubscription: JSON.stringify(pushSubscription), pullTokenHash, revokedAt: null },
-    });
+    .insert(enrollments)
+    .values({
+      enrollId: e.enrollId,
+      providerId: e.providerId,
+      label: e.label,
+      publicKey: e.publicKey,
+      observedIp: c.req.header("cf-connecting-ip") ?? undefined,
+      receivedAt: t,
+    })
+    .onConflictDoNothing();
 
-  // Returned once; H stores it in the vault. W keeps only the hash.
-  return c.json({ wiId, pullToken });
+  if (provider.pushSubscription) {
+    c.executionCtx.waitUntil(sendTickle(JSON.parse(provider.pushSubscription), c.env));
+  }
+  return c.json({ enrollId: e.enrollId, accepted: true }, 202);
+});
+
+app.get("/enroll/response", async (c) => {
+  const providerId = c.req.query("providerId");
+  const enrollId = c.req.query("enrollId");
+  if (!providerId || !enrollId) return c.json({ error: "providerId and enrollId required" }, 400);
+
+  const db = drizzle(c.env.DB);
+  const row = (
+    await db
+      .select()
+      .from(enrollments)
+      .where(and(eq(enrollments.enrollId, enrollId), eq(enrollments.providerId, providerId)))
+      .limit(1)
+  )[0];
+  if (!row || row.status === "pending" || row.receivedAt < nowS() - ENROLL_TTL_S) {
+    return c.json({ status: "pending" }, 202);
+  }
+  if (row.status === "denied") return c.json({ status: "denied" });
+  return c.json({ status: "approved", wiId: row.wiId, confirm: row.confirm });
+});
+
+app.post("/enroll/decision", async (c) => {
+  const provider = await authProvider(c);
+  if (!provider) return c.json({ error: "Unauthorized" }, 401);
+  const parsed = enrollmentDecisionSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: "Invalid decision", issues: parsed.error.issues }, 400);
+  }
+  const d = parsed.data;
+
+  const db = drizzle(c.env.DB);
+  const row = (
+    await db
+      .select()
+      .from(enrollments)
+      .where(
+        and(eq(enrollments.enrollId, d.enrollId), eq(enrollments.providerId, provider.providerId)),
+      )
+      .limit(1)
+  )[0];
+  if (!row) return c.json({ error: "Unknown enrollment" }, 404);
+  if (row.status !== "pending") return c.json({ error: "Already decided" }, 409);
+
+  if (d.status === "denied") {
+    await db.update(enrollments).set({ status: "denied" }).where(
+      eq(enrollments.enrollId, d.enrollId),
+    );
+    return c.json({ ok: true });
+  }
+
+  const taken =
+    (await db.select().from(wiRegistrations).where(eq(wiRegistrations.wiId, d.wiId)).limit(1))[0];
+  if (taken) return c.json({ error: "wiId already in use" }, 409);
+  await db.insert(wiRegistrations).values({
+    wiId: d.wiId,
+    providerId: provider.providerId,
+    label: row.label,
+  });
+  await db
+    .update(enrollments)
+    .set({ status: "approved", wiId: d.wiId, confirm: d.confirm })
+    .where(eq(enrollments.enrollId, d.enrollId));
+  return c.json({ ok: true });
 });
 
 app.post("/wi/revoke", async (c) => {
+  const provider = await authProvider(c);
+  if (!provider) return c.json({ error: "Unauthorized" }, 401);
   const parsed = wiDeregistrationSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: "Invalid request" }, 400);
   const { wiId } = parsed.data;
-  if (!(await authWi(c, wiId))) return c.json({ error: "Unauthorized" }, 401);
 
   const db = drizzle(c.env.DB);
+  if (!(await ownedWi(db, wiId, provider.providerId))) {
+    return c.json({ error: "Unknown workload identity" }, 404);
+  }
   await db
     .update(wiRegistrations)
     .set({ revokedAt: new Date().toISOString() })
@@ -91,11 +242,13 @@ app.post("/wi/revoke", async (c) => {
 
 app.post("/request", async (c) => {
   const parsed = signedTokenRequestSchema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) return c.json({ error: "Invalid request", issues: parsed.error.issues }, 400);
+  if (!parsed.success) {
+    return c.json({ error: "Invalid request", issues: parsed.error.issues }, 400);
+  }
   const { payload, mac } = parsed.data;
 
   // Decode the signed payload to read routing/scope metadata (W never verifies
-  // the MAC — that's H's job — but it needs wiId/requestId/issuedAt to route).
+  // the MAC — the provider does — but it needs wiId/requestId/issuedAt to route).
   let body;
   try {
     body = decodeRequestPayload(payload);
@@ -103,70 +256,124 @@ app.post("/request", async (c) => {
     return c.json({ error: "Invalid request payload" }, 400);
   }
 
-  // Coarse freshness gate (H is the authority; this just avoids queueing junk).
+  // Coarse freshness gate (the provider is the authority; this just avoids queueing junk).
   const t = nowS();
   if (body.issuedAt < t - FRESHNESS_WINDOW_S || body.issuedAt > t + SKEW_S) {
     return c.json({ error: "Stale request" }, 400);
   }
 
   const db = drizzle(c.env.DB);
-  const reg = (await db.select().from(wiRegistrations).where(eq(wiRegistrations.wiId, body.wiId)).limit(1))[0];
+  const reg =
+    (await db.select().from(wiRegistrations).where(eq(wiRegistrations.wiId, body.wiId)).limit(1))[
+      0
+    ];
   if (!reg || reg.revokedAt) return c.json({ error: "Unknown or revoked workload identity" }, 404);
 
   const observedIp = c.req.header("cf-connecting-ip") ?? undefined;
-  // Store the verbatim payload+mac so H can re-verify the MAC over the same bytes.
+  // Store the verbatim payload+mac so the provider can re-verify the MAC over the same bytes.
   await db
     .insert(pendingRequests)
-    .values({ requestId: body.requestId, wiId: body.wiId, body: payload, mac, observedIp, receivedAt: t })
+    .values({
+      requestId: body.requestId,
+      wiId: body.wiId,
+      body: payload,
+      mac,
+      observedIp,
+      receivedAt: t,
+    })
     .onConflictDoNothing();
 
-  // Best-effort: wake H to come approve. Failure never blocks the WI.
-  c.executionCtx.waitUntil(sendTickle(JSON.parse(reg.pushSubscription), c.env));
+  // Best-effort: wake the provider (only if it registered a push subscription).
+  const provider =
+    (await db.select().from(providers).where(eq(providers.providerId, reg.providerId)).limit(1))[0];
+  if (provider?.pushSubscription) {
+    c.executionCtx.waitUntil(sendTickle(JSON.parse(provider.pushSubscription), c.env));
+  }
 
   return c.json({ requestId: body.requestId, accepted: true });
 });
 
-/* ------------------------------- H pulls -------------------------------- */
+/* ----------------------------- provider pulls ---------------------------- */
 
 app.get("/pending", async (c) => {
-  const wiId = c.req.query("wiId");
-  if (!wiId) return c.json({ error: "wiId required" }, 400);
-  if (!(await authWi(c, wiId))) return c.json({ error: "Unauthorized" }, 401);
+  const provider = await authProvider(c);
+  if (!provider) return c.json({ error: "Unauthorized" }, 401);
+  const wait = Math.min(Math.max(Number(c.req.query("wait") ?? 0) || 0, 0), MAX_WAIT_S);
 
   const db = drizzle(c.env.DB);
-  await db.delete(pendingRequests).where(lt(pendingRequests.receivedAt, nowS() - FRESHNESS_WINDOW_S));
-  const rows = await db.select().from(pendingRequests).where(eq(pendingRequests.wiId, wiId));
+  const deadline = Date.now() + wait * 1000;
+  for (;;) {
+    const t = nowS();
+    await db.delete(pendingRequests).where(lt(pendingRequests.receivedAt, t - FRESHNESS_WINDOW_S));
+    await db.delete(enrollments).where(lt(enrollments.receivedAt, t - ENROLL_TTL_S));
 
-  return c.json(
-    rows.map((r) => ({
-      signed: { payload: r.body, mac: r.mac },
-      observedIp: r.observedIp ?? undefined,
-      receivedAt: r.receivedAt,
-    })),
-  );
+    const mine = await db
+      .select({ wiId: wiRegistrations.wiId })
+      .from(wiRegistrations)
+      .where(eq(wiRegistrations.providerId, provider.providerId));
+    const wiIds = mine.map((r) => r.wiId);
+    const reqRows = wiIds.length
+      ? await db.select().from(pendingRequests).where(inArray(pendingRequests.wiId, wiIds))
+      : [];
+    const enrollRows = await db
+      .select()
+      .from(enrollments)
+      .where(
+        and(eq(enrollments.providerId, provider.providerId), eq(enrollments.status, "pending")),
+      );
+
+    if (reqRows.length || enrollRows.length || Date.now() + WAIT_STEP_MS > deadline) {
+      return c.json({
+        requests: reqRows.map((r) => ({
+          signed: { payload: r.body, mac: r.mac },
+          observedIp: r.observedIp ?? undefined,
+          receivedAt: r.receivedAt,
+        })),
+        enrollments: enrollRows.map((r) => ({
+          enrollId: r.enrollId,
+          label: r.label,
+          publicKey: r.publicKey,
+          observedIp: r.observedIp ?? undefined,
+          receivedAt: r.receivedAt,
+        })),
+      });
+    }
+    await sleep(WAIT_STEP_MS);
+  }
 });
 
 app.post("/outcome", async (c) => {
+  const provider = await authProvider(c);
+  if (!provider) return c.json({ error: "Unauthorized" }, 401);
   const parsed = requestOutcomeSchema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) return c.json({ error: "Invalid outcome", issues: parsed.error.issues }, 400);
+  if (!parsed.success) {
+    return c.json({ error: "Invalid outcome", issues: parsed.error.issues }, 400);
+  }
   const outcome = parsed.data;
-  if (!(await authWi(c, outcome.wiId))) return c.json({ error: "Unauthorized" }, 401);
 
   const db = drizzle(c.env.DB);
+  const reg = await ownedWi(db, outcome.wiId, provider.providerId);
+  if (!reg) return c.json({ error: "Unauthorized" }, 401);
+
   const pending = (
-    await db.select().from(pendingRequests).where(eq(pendingRequests.requestId, outcome.requestId)).limit(1)
+    await db.select().from(pendingRequests).where(eq(pendingRequests.requestId, outcome.requestId))
+      .limit(1)
   )[0];
 
   // Stash the outcome for the WI to poll, and write the audit row.
   await db
     .insert(responses)
-    .values({ requestId: outcome.requestId, wiId: outcome.wiId, outcome: JSON.stringify(outcome), createdAt: nowS() })
+    .values({
+      requestId: outcome.requestId,
+      wiId: outcome.wiId,
+      outcome: JSON.stringify(outcome),
+      createdAt: nowS(),
+    })
     .onConflictDoUpdate({
       target: responses.requestId,
       set: { outcome: JSON.stringify(outcome), createdAt: nowS() },
     });
 
-  const reg = (await db.select().from(wiRegistrations).where(eq(wiRegistrations.wiId, outcome.wiId)).limit(1))[0];
   let scope: unknown = {};
   try {
     if (pending) scope = decodeRequestPayload(pending.body).scope;
@@ -175,7 +382,7 @@ app.post("/outcome", async (c) => {
   }
   await db.insert(auditLog).values({
     wiId: outcome.wiId,
-    label: reg?.label,
+    label: reg.label,
     requestId: outcome.requestId,
     scope: JSON.stringify(scope),
     outcome: outcome.status,
@@ -183,7 +390,9 @@ app.post("/outcome", async (c) => {
     detail: outcome.status === "error" ? outcome.detail : undefined,
   });
 
-  if (pending) await db.delete(pendingRequests).where(eq(pendingRequests.requestId, outcome.requestId));
+  if (pending) {
+    await db.delete(pendingRequests).where(eq(pendingRequests.requestId, outcome.requestId));
+  }
   return c.json({ ok: true });
 });
 
@@ -197,11 +406,13 @@ app.get("/response", async (c) => {
   const db = drizzle(c.env.DB);
   await db.delete(responses).where(lt(responses.createdAt, nowS() - FRESHNESS_WINDOW_S));
   const row = (
-    await db.select().from(responses).where(and(eq(responses.requestId, requestId), eq(responses.wiId, wiId))).limit(1)
+    await db.select().from(responses).where(
+      and(eq(responses.requestId, requestId), eq(responses.wiId, wiId)),
+    ).limit(1)
   )[0];
 
-  // No auth: the outcome's ciphertext is AES-GCM to the WI's PSK, and requestId
-  // is an unguessable capability. 202 = not ready yet (keep polling).
+  // No auth: the outcome's ciphertext is encrypt-then-MAC to the WI's PSK, and
+  // requestId is an unguessable capability. 202 = not ready yet (keep polling).
   if (!row) return c.json({ status: "pending" }, 202);
   return c.json(JSON.parse(row.outcome));
 });
@@ -214,16 +425,33 @@ app.get("/push/key", (c) => c.json({ publicKey: c.env.VAPID_PUBLIC_KEY ?? "" }))
 /* ------------------------------- audit ---------------------------------- */
 
 app.get("/audit", async (c) => {
-  const wiId = c.req.query("wiId");
-  if (!wiId) return c.json({ error: "wiId required" }, 400);
-  if (!(await authWi(c, wiId))) return c.json({ error: "Unauthorized" }, 401);
+  const provider = await authProvider(c);
+  if (!provider) return c.json({ error: "Unauthorized" }, 401);
 
   const limit = Math.min(Number(c.req.query("limit") ?? 20), 100);
+  const wiId = c.req.query("wiId");
   const db = drizzle(c.env.DB);
+
+  let wiIds: string[];
+  if (wiId) {
+    if (!(await ownedWi(db, wiId, provider.providerId))) {
+      return c.json({ error: "Unknown workload identity" }, 404);
+    }
+    wiIds = [wiId];
+  } else {
+    wiIds = (
+      await db
+        .select({ wiId: wiRegistrations.wiId })
+        .from(wiRegistrations)
+        .where(eq(wiRegistrations.providerId, provider.providerId))
+    ).map((r) => r.wiId);
+  }
+  if (!wiIds.length) return c.json([]);
+
   const rows = await db
     .select()
     .from(auditLog)
-    .where(eq(auditLog.wiId, wiId))
+    .where(inArray(auditLog.wiId, wiIds))
     .orderBy(desc(auditLog.id))
     .limit(limit);
 

@@ -1,0 +1,32 @@
+{
+  "name": "@paranoiac/key-provider",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Key-provider core (browser-safe) + the headless Node daemon. See doc/milestone-v0.2-key-provider.md.",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./src/node/index.ts"
+  },
+  "scripts": {
+    "start": "tsx src/node/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit",
+    "test": "vitest run --exclude 'test/cli.integration.test.ts'",
+    "test:cli": "vitest run test/cli.integration.test.ts"
+  },
+  "dependencies": {
+    "@paranoiac/shared": "workspace:*",
+    "yaml": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@hono/node-server": "catalog:",
+    "@types/node": "catalog:",
+    "tsx": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  }
+}

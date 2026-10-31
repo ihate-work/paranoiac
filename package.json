@@ -9,14 +9,15 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
+    "build": "pnpm -r --filter '!@paranoiac/webui' build",
+    "typecheck": "pnpm -r --filter '!@paranoiac/webui' typecheck",
     "dev:api": "pnpm --filter @paranoiac/api dev",
     "dev:webui": "pnpm --filter @paranoiac/webui dev",
     "fmt": "dprint fmt",
     "fmt:check": "dprint check",
     "deps:update": "taze -r",
-    "mcp": "./scripts/start-devtools-mcp.sh"
+    "mcp": "./scripts/start-devtools-mcp.sh",
+    "provider": "pnpm --filter @paranoiac/key-provider start"
   },
   "devDependencies": {
     "@puppeteer/browsers": "catalog:",

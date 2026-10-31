@@ -1,0 +1,450 @@
+import type {
+  AuditEntry,
+  EnrollmentDecision,
+  PendingEnrollment,
+  PendingRequest,
+  RequestOutcome,
+} from "@paranoiac/shared";
+import { decodeRequestPayload } from "@paranoiac/shared";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, expect, test } from "vitest";
+import {
+  consumerFinish,
+  deriveWiKeys,
+  generateProviderIdentity,
+  generateX25519,
+  openResponse,
+  type ProviderRelayPort,
+} from "../src";
+import { ConfigSource, Daemon, type Mode, StateStore } from "../src/node";
+import { fakeGithub, genRsa, signedRequest } from "./helpers";
+
+class FakeRelay implements ProviderRelayPort {
+  requests: PendingRequest[] = [];
+  enrollments: PendingEnrollment[] = [];
+  outcomes: RequestOutcome[] = [];
+  decisions: EnrollmentDecision[] = [];
+  revoked: string[] = [];
+  failDecision = false;
+
+  async pending() {
+    return { requests: [...this.requests], enrollments: [...this.enrollments] };
+  }
+  async postOutcome(o: RequestOutcome) {
+    this.outcomes.push(o);
+    this.requests = this.requests.filter((r) =>
+      decodeRequestPayload(r.signed.payload).requestId !== o.requestId
+    );
+    return { ok: true };
+  }
+  async decideEnrollment(d: EnrollmentDecision) {
+    if (this.failDecision) throw new Error("relay /enroll/decision failed (500)");
+    this.decisions.push(d);
+    this.enrollments = this.enrollments.filter((e) => e.enrollId !== d.enrollId);
+    return { ok: true };
+  }
+  async revokeWi(wiId: string) {
+    this.revoked.push(wiId);
+    return { ok: true };
+  }
+  async audit(): Promise<AuditEntry[]> {
+    return [];
+  }
+}
+
+const CONFIG = (extra = "") => `
+relay: http://relay.test
+providers:
+  github-app:
+    appId: "42"
+    privateKey: ./app.pem
+policy:
+  default: deny
+  rules:
+${extra}
+`;
+const ALLOW_DEVBOX = `    - label: devbox
+      provider: github-app
+      repos: ["acme/*"]
+      maxPermissions: { contents: write }
+`;
+
+let dir: string;
+let rsa: ReturnType<typeof genRsa>;
+let gh: ReturnType<typeof fakeGithub>;
+let relay: FakeRelay;
+let logs: string[];
+let notified: number[];
+
+const cfgPath = () => join(dir, "key-provider.yaml");
+const setConfig = (extra?: string) => writeFileSync(cfgPath(), CONFIG(extra));
+
+async function makeDaemon(mode: Mode = "manual") {
+  const store = new StateStore(join(dir, "state.json"));
+  const id = await generateProviderIdentity();
+  store.save({
+    version: 1,
+    relay: "http://relay.test",
+    providerId: id.providerId,
+    pullToken: "pt",
+    publicKey: id.publicKey,
+    privateKey: id.privateKey,
+    wis: [],
+  });
+  const source = new ConfigSource(cfgPath());
+  source.load(); // the CLI validates the config at startup, which also seeds "last good"
+  const daemon = new Daemon({
+    state: store,
+    relay,
+    config: source,
+    fetch: gh.fetch,
+    mode,
+    log: (l) => logs.push(l),
+    notify: (i) => notified.push(i.n),
+  });
+  return { daemon, store, id };
+}
+
+/** Enroll a consumer through the daemon; returns what a consumer would end up with. */
+async function enroll(
+  daemon: Daemon,
+  id: Awaited<ReturnType<typeof generateProviderIdentity>>,
+  label = "devbox",
+) {
+  const consumer = await generateX25519();
+  const enrollId = crypto.randomUUID();
+  relay.enrollments.push({
+    enrollId,
+    label,
+    publicKey: consumer.publicKey,
+    receivedAt: Math.floor(Date.now() / 1000),
+  });
+  await daemon.poll();
+  const item = [...daemon.items.values()].find((i) => i.kind === "enroll")!;
+  await daemon.approve(item.n);
+  const d = relay.decisions.at(-1)!;
+  if (d.status !== "approved") throw new Error("not approved");
+  const psk = await consumerFinish({
+    providerId: id.providerId,
+    providerPublicKey: id.publicKey,
+    consumer,
+    enrollId,
+    wiId: d.wiId,
+    confirm: d.confirm,
+  });
+  return { wiId: d.wiId, psk, label };
+}
+
+const queue = async (
+  wi: { wiId: string; psk: string; label: string },
+  scope?: Record<string, unknown>,
+  over?: Record<string, unknown>,
+) => {
+  const { signed } = await signedRequest(wi, scope, over);
+  relay.requests.push({
+    signed,
+    receivedAt: Math.floor(Date.now() / 1000),
+    observedIp: "10.0.0.9",
+  });
+};
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "kp-"));
+  rsa = genRsa();
+  writeFileSync(join(dir, "app.pem"), rsa.privateKeyPem, { mode: 0o600 });
+  gh = fakeGithub(rsa.publicKeyPem, "42", {
+    "acme/widgets": 7,
+    "acme/gadgets": 8,
+    "other/thing": 9,
+  });
+  relay = new FakeRelay();
+  logs = [];
+  notified = [];
+  setConfig();
+});
+
+test("enrollment is manual: it waits in the inbox with a fingerprint, then yields a PSK both sides share", async () => {
+  const { daemon, store, id } = await makeDaemon("auto"); // even in auto mode
+  const consumer = await generateX25519();
+  const enrollId = crypto.randomUUID();
+  relay.enrollments.push({
+    enrollId,
+    label: "devbox",
+    publicKey: consumer.publicKey,
+    receivedAt: 1,
+  });
+
+  await daemon.poll();
+  const item = daemon.items.get(1)!;
+  expect(item).toMatchObject({ kind: "enroll", label: "devbox" });
+  expect(item.kind === "enroll" && item.fingerprint).toMatch(/^[0-9a-f]{4}(-[0-9a-f]{4}){3}$/);
+  expect(notified).toEqual([1]);
+  expect(relay.decisions).toEqual([]);
+
+  expect(await daemon.approve(1)).toMatch(/enrolled "devbox" as wi_/);
+  const d = relay.decisions[0]!;
+  if (d.status !== "approved") throw new Error("expected approval");
+  const psk = await consumerFinish({
+    providerId: id.providerId,
+    providerPublicKey: id.publicKey,
+    consumer,
+    enrollId,
+    wiId: d.wiId,
+    confirm: d.confirm,
+  });
+  expect(store.load()!.wis).toEqual([
+    expect.objectContaining({ wiId: d.wiId, psk, label: "devbox" }),
+  ]);
+  expect(daemon.items.size).toBe(0);
+});
+
+test("approving an enrollment appends a commented stub policy rule that matches nothing", async () => {
+  const { daemon, id } = await makeDaemon();
+  setConfig("    # my existing rules\n" + ALLOW_DEVBOX);
+  await enroll(daemon, id, "build-box");
+  const text = readFileSync(cfgPath(), "utf8");
+  expect(text).toContain("my existing rules"); // comments survive
+  expect(text).toContain("label: build-box");
+  expect(text).toContain("stub for newly enrolled");
+  await enroll(daemon, id, "build-box"); // second enrollment, same label: no duplicate stub
+  expect(text.match(/label: build-box/g)).toHaveLength(1);
+  expect(readFileSync(cfgPath(), "utf8").match(/label: build-box/g)).toHaveLength(1);
+});
+
+test("denying an enrollment relays the denial and stores nothing", async () => {
+  const { daemon, store } = await makeDaemon();
+  relay.enrollments.push({
+    enrollId: crypto.randomUUID(),
+    label: "intruder",
+    publicKey: (await generateX25519()).publicKey,
+    receivedAt: 1,
+  });
+  await daemon.poll();
+  await daemon.deny(1);
+  expect(relay.decisions[0]).toMatchObject({ status: "denied" });
+  expect(store.load()!.wis).toEqual([]);
+});
+
+test("a relay failure while approving an enrollment rolls the state back", async () => {
+  const { daemon, store } = await makeDaemon();
+  relay.enrollments.push({
+    enrollId: crypto.randomUUID(),
+    label: "devbox",
+    publicKey: (await generateX25519()).publicKey,
+    receivedAt: 1,
+  });
+  await daemon.poll();
+  relay.failDecision = true;
+  await expect(daemon.approve(1)).rejects.toThrow(/500/);
+  expect(store.load()!.wis).toEqual([]);
+  expect(daemon.items.has(1)).toBe(true); // can retry
+});
+
+test("manual mode: every verified request waits for a human, with the policy shown as advice", async () => {
+  const { daemon, id } = await makeDaemon("manual");
+  setConfig(ALLOW_DEVBOX);
+  const wi = await enroll(daemon, id);
+  await queue(wi);
+  await daemon.poll();
+
+  expect(relay.outcomes).toEqual([]);
+  const item = [...daemon.items.values()][0]!;
+  expect(item).toMatchObject({ kind: "request", advice: { action: "allow" } });
+
+  expect(await daemon.approve(item.n)).toMatch(/token issued/);
+  const out = relay.outcomes[0]!;
+  if (out.status !== "issued") throw new Error(JSON.stringify(out));
+  const plain = await openResponse<any>(
+    await deriveWiKeys(wi.psk),
+    out.response,
+    out.requestId,
+    wi.wiId,
+  );
+  expect(plain.token).toBe("ghs_fake_widgets_contents");
+});
+
+test("manual deny posts a denied outcome", async () => {
+  const { daemon, id } = await makeDaemon();
+  const wi = await enroll(daemon, id);
+  await queue(wi);
+  await daemon.poll();
+  await daemon.deny([...daemon.items.keys()][0]!);
+  expect(relay.outcomes[0]).toMatchObject({ status: "denied", wiId: wi.wiId });
+});
+
+test("auto mode: policy allow mints with no human; policy deny is audited as denied; ask waits", async () => {
+  const { daemon, id } = await makeDaemon("auto");
+  setConfig(ALLOW_DEVBOX);
+  const wi = await enroll(daemon, id);
+
+  await queue(wi, { provider: "github-app", owner: "acme", repo: "widgets" }); // allowed
+  await queue(wi, { provider: "github-app", owner: "other", repo: "thing" }); // no rule → default deny
+  await queue(wi, {
+    provider: "github-app",
+    owner: "acme",
+    repo: "gadgets",
+    permissions: { contents: "admin" },
+  }); // exceeds ceiling
+  await daemon.poll();
+
+  expect(relay.outcomes.map((o) => o.status).sort()).toEqual(["denied", "denied", "issued"]);
+  expect(daemon.items.size).toBe(0);
+  expect(logs.filter((l) => l.startsWith("auto:"))).toHaveLength(3);
+  expect(gh.calls.filter((c) => c.method === "POST")).toHaveLength(1); // only the allowed one reached GitHub
+
+  setConfig(ALLOW_DEVBOX.replace("default: deny", "")); // sanity: file still parses
+  setConfig(CONFIG("").replace("default: deny", "default: ask"));
+  await queue(wi, { provider: "github-app", owner: "other", repo: "thing" });
+  await daemon.poll();
+  expect(daemon.items.size).toBe(1); // semi-auto: unmatched → ask
+});
+
+test("policy is re-read on every decision: edits apply without a restart", async () => {
+  const { daemon, id } = await makeDaemon("auto");
+  const wi = await enroll(daemon, id); // stub rule only: allows nothing
+  await queue(wi);
+  await daemon.poll();
+  expect(relay.outcomes.at(-1)!.status).toBe("denied");
+
+  setConfig(ALLOW_DEVBOX);
+  await queue(wi);
+  await daemon.poll();
+  expect(relay.outcomes.at(-1)!.status).toBe("issued");
+
+  setConfig(""); // revoke the allow
+  await queue(wi);
+  await daemon.poll();
+  expect(relay.outcomes.at(-1)!.status).toBe("denied");
+});
+
+test("a broken config edit fails closed (ask) instead of keeping the old allow, and recovers", async () => {
+  const { daemon, id } = await makeDaemon("auto");
+  setConfig(ALLOW_DEVBOX);
+  const wi = await enroll(daemon, id);
+
+  writeFileSync(cfgPath(), "relay: [this is: not valid");
+  await queue(wi);
+  await daemon.poll();
+  expect(relay.outcomes.filter((o) => o.status === "issued")).toHaveLength(0);
+  expect(daemon.items.size).toBe(1);
+  expect(logs.some((l) => /config error/.test(l))).toBe(true);
+
+  setConfig(ALLOW_DEVBOX);
+  await queue(wi);
+  await daemon.poll();
+  expect(relay.outcomes.at(-1)!.status).toBe("issued");
+  expect(logs.some((l) => /config OK again/.test(l))).toBe(true);
+});
+
+test("the PEM path is re-read at each mint: swapping the key file needs no restart", async () => {
+  const { daemon, id } = await makeDaemon("auto");
+  setConfig(ALLOW_DEVBOX);
+  const wi = await enroll(daemon, id);
+  await queue(wi);
+  await daemon.poll();
+  expect(relay.outcomes.at(-1)!.status).toBe("issued");
+
+  writeFileSync(join(dir, "app.pem"), genRsa().privateKeyPem, { mode: 0o600 }); // GitHub doesn't know this one
+  await queue(wi);
+  await daemon.poll();
+  expect(relay.outcomes.at(-1)).toMatchObject({
+    status: "error",
+    detail: expect.stringMatching(/401/),
+  });
+});
+
+test("a group-readable key file produces a warning (once)", async () => {
+  const { daemon, id } = await makeDaemon("auto");
+  setConfig(ALLOW_DEVBOX);
+  const wi = await enroll(daemon, id);
+  chmodSync(join(dir, "app.pem"), 0o644);
+  await queue(wi);
+  await queue(wi);
+  await daemon.poll();
+  expect(logs.filter((l) => /accessible by group\/others/.test(l))).toHaveLength(1);
+});
+
+test("unverifiable requests never reach a human or the policy: bad MAC, unknown consumer, stale", async () => {
+  const { daemon, id } = await makeDaemon("manual");
+  const wi = await enroll(daemon, id);
+  const { signed } = await signedRequest(wi);
+  relay.requests.push({ signed: { ...signed, mac: "0".repeat(64) }, receivedAt: 1 });
+  relay.requests.push({
+    signed: (await signedRequest({ ...wi, wiId: "wi_unknown00001", psk: wi.psk })).signed,
+    receivedAt: 1,
+  });
+  relay.requests.push({
+    signed: (await signedRequest(wi, undefined, { issuedAt: 5 })).signed,
+    receivedAt: 1,
+  });
+  await daemon.poll();
+  await daemon.poll(); // still listed by the relay: not re-logged
+  expect(daemon.items.size).toBe(0);
+  expect(relay.outcomes).toEqual([]);
+  expect(logs.filter((l) => l.startsWith("dropped request"))).toHaveLength(3);
+});
+
+test("inbox items disappear when the relay stops listing them (expired / settled elsewhere)", async () => {
+  const { daemon, id } = await makeDaemon("manual");
+  const wi = await enroll(daemon, id);
+  await queue(wi);
+  await daemon.poll();
+  expect(daemon.items.size).toBe(1);
+  relay.requests = [];
+  await daemon.poll();
+  expect(daemon.items.size).toBe(0);
+  expect(logs.some((l) => /no longer pending/.test(l))).toBe(true);
+});
+
+test("a GitHub failure on manual approve is reported to the consumer as an error outcome", async () => {
+  const { daemon, id } = await makeDaemon("manual");
+  const wi = await enroll(daemon, id);
+  await queue(wi, { provider: "github-app", owner: "acme", repo: "not-installed" });
+  await daemon.poll();
+  expect(await daemon.approve(2)).toMatch(/mint failed: installation lookup failed \(404\)/);
+  expect(relay.outcomes[0]).toMatchObject({ status: "error" });
+});
+
+test("revoke removes the consumer locally and at the relay; its queued requests vanish", async () => {
+  const { daemon, store, id } = await makeDaemon("manual");
+  const wi = await enroll(daemon, id, "devbox");
+  await enroll(daemon, id, "other");
+  await queue(wi);
+  await daemon.poll();
+  expect(daemon.items.size).toBe(1);
+
+  expect(await daemon.revokeWi("devbox")).toMatch(/revoked "devbox"/);
+  expect(relay.revoked).toEqual([wi.wiId]);
+  expect(store.load()!.wis.map((w) => w.label)).toEqual(["other"]);
+  expect(daemon.items.size).toBe(0);
+  await expect(daemon.revokeWi("nope")).rejects.toThrow(/no consumer/);
+});
+
+test("revoking an ambiguous label demands a wiId", async () => {
+  const { daemon, id } = await makeDaemon();
+  const a = await enroll(daemon, id, "same");
+  await enroll(daemon, id, "same");
+  await expect(daemon.revokeWi("same")).rejects.toThrow(/ambiguous/);
+  await expect(daemon.revokeWi(a.wiId)).resolves.toMatch(/revoked/);
+});
+
+test("mode can be switched at runtime", async () => {
+  const { daemon, id } = await makeDaemon("manual");
+  setConfig(ALLOW_DEVBOX);
+  const wi = await enroll(daemon, id);
+  await queue(wi);
+  await daemon.poll();
+  expect(daemon.items.size).toBe(1);
+  daemon.setMode("auto");
+  await queue(wi, { provider: "github-app", owner: "acme", repo: "gadgets" });
+  await daemon.poll();
+  expect(relay.outcomes.map((o) => o.status)).toEqual(["issued"]);
+});
+
+test("the daemon can't be constructed without registered state", () => {
+  const store = new StateStore(join(dir, "missing.json"));
+  expect(() => new Daemon({ state: store, relay, config: new ConfigSource(cfgPath()), log() {} }))
+    .toThrow(/not initialised/);
+});

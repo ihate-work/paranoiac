@@ -28,3 +28,9 @@ export function base64urlToBytes(s: string): Uint8Array {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
+
+/** `b64url(SHA-256(raw X25519 public key)[0:16])`: the provider id consumers pin. */
+export async function providerIdOf(publicKeyB64url: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", base64urlToBytes(publicKeyB64url));
+  return base64url(new Uint8Array(digest).slice(0, 16));
+}

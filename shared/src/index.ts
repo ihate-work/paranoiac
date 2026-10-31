@@ -1,9 +1,11 @@
 import { z } from "zod";
 
 /**
- * paranoiac v0.1 relay protocol.
+ * paranoiac relay protocol (v0.1 + the v0.2 provider/enrollment additions).
  *
- * Three actors (see doc/milestone-v0.1.md):
+ * v0.2 (doc/milestone-v0.2-key-provider.md) generalises H into a *key-provider*
+ * (webui or headless daemon) and WI into a *key-consumer*. Wire names (`wiId`)
+ * are unchanged. Three actors (see doc/milestone-v0.1.md):
  *   - H  : handheld webui/PWA. Holds the PRF-encrypted vault (PEM + per-WI PSKs),
  *          approves requests, signs the app-JWT, mints at GitHub, encrypts the
  *          token to the WI's PSK.
@@ -52,6 +54,10 @@ export const CRYPTO = {
   hkdfRequestHmac: "paranoiac/v1/request-hmac",
   hkdfResponseEnc: "paranoiac/v1/response-enc",
   hkdfResponseMac: "paranoiac/v1/response-mac",
+  /** HKDF info prefix for the enrollment-agreed PSK (see enrollment below). */
+  hkdfEnrollPsk: "paranoiac/v1/enroll-psk",
+  /** Message prefix of the provider's enrollment key-confirmation MAC. */
+  enrollConfirm: "paranoiac/v1/enroll-confirm",
 } as const;
 
 /* ------------------------------------------------------------------ *
@@ -121,10 +127,10 @@ export function decodeRequestPayload(payload: string): TokenRequestBody {
 }
 
 /* ------------------------------------------------------------------ *
- * 2. WI registration  (H → W)  — no PSK ever leaves H
+ * 2. Provider registration + consumer enrollment  (v0.2)
  * ------------------------------------------------------------------ */
 
-/** Standard WebPush subscription, so W can notify H of a pending request. */
+/** Standard WebPush subscription, so W can notify a provider of a pending request. */
 export const pushSubscriptionSchema = z.object({
   endpoint: z.string().url(),
   keys: z.object({
@@ -133,10 +139,55 @@ export const pushSubscriptionSchema = z.object({
   }),
 });
 
-export const wiRegistrationSchema = z.object({
-  wiId: wiIdSchema,
+/** base64url (no padding) of a raw 32-byte X25519 public key. */
+export const x25519PublicKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/, "expected 32 bytes, base64url");
+
+/** `b64url(SHA-256(provider public key)[0:16])`: pins the provider's key. */
+export const providerIdSchema = z.string().regex(/^[A-Za-z0-9_-]{22}$/, "expected 16 bytes, base64url");
+
+export const enrollIdSchema = z.string().uuid();
+
+export const providerRegistrationSchema = z.object({
+  publicKey: x25519PublicKeySchema,
+  pushSubscription: pushSubscriptionSchema.optional(),
+});
+
+/** consumer → W: ask a provider to accept this consumer. */
+export const enrollmentRequestSchema = z.object({
+  providerId: providerIdSchema,
+  enrollId: enrollIdSchema,
   label: z.string().min(1).max(120),
-  pushSubscription: pushSubscriptionSchema,
+  /** The consumer's ephemeral X25519 public key. */
+  publicKey: x25519PublicKeySchema,
+});
+
+/** provider → W: the decision. `confirm` proves the provider derived the PSK. */
+export const enrollmentDecisionSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("approved"),
+    enrollId: enrollIdSchema,
+    wiId: wiIdSchema,
+    confirm: macSchema,
+  }),
+  z.object({
+    status: z.literal("denied"),
+    enrollId: enrollIdSchema,
+  }),
+]);
+
+/** consumer polls this; `pending` is served as HTTP 202. */
+export const enrollmentStatusSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("pending") }),
+  z.object({ status: z.literal("approved"), wiId: wiIdSchema, confirm: macSchema }),
+  z.object({ status: z.literal("denied") }),
+]);
+
+export const pendingEnrollmentSchema = z.object({
+  enrollId: enrollIdSchema,
+  label: z.string(),
+  publicKey: x25519PublicKeySchema,
+  observedIp: z.string().optional(),
+  receivedAt: z.number().int().positive(),
 });
 
 /** Best-effort deregister on revocation (fork A). */
@@ -154,6 +205,12 @@ export const pendingRequestSchema = z.object({
   /** W-observed metadata, shown to the human (W-asserted — see fork C caveat). */
   observedIp: z.string().optional(),
   receivedAt: z.number().int().positive(),
+});
+
+/** `GET /pending` (provider): everything awaiting this provider's decision. */
+export const providerPendingSchema = z.object({
+  requests: z.array(pendingRequestSchema),
+  enrollments: z.array(pendingEnrollmentSchema),
 });
 
 /* ------------------------------------------------------------------ *
@@ -233,7 +290,12 @@ export type Scope = z.infer<typeof scopeSchema>;
 export type TokenRequestBody = z.infer<typeof tokenRequestBodySchema>;
 export type SignedTokenRequest = z.infer<typeof signedTokenRequestSchema>;
 export type PushSubscription = z.infer<typeof pushSubscriptionSchema>;
-export type WiRegistration = z.infer<typeof wiRegistrationSchema>;
+export type ProviderRegistration = z.infer<typeof providerRegistrationSchema>;
+export type EnrollmentRequest = z.infer<typeof enrollmentRequestSchema>;
+export type EnrollmentDecision = z.infer<typeof enrollmentDecisionSchema>;
+export type EnrollmentStatus = z.infer<typeof enrollmentStatusSchema>;
+export type PendingEnrollment = z.infer<typeof pendingEnrollmentSchema>;
+export type ProviderPending = z.infer<typeof providerPendingSchema>;
 export type WiDeregistration = z.infer<typeof wiDeregistrationSchema>;
 export type PendingRequest = z.infer<typeof pendingRequestSchema>;
 export type EncryptedResponse = z.infer<typeof encryptedResponseSchema>;

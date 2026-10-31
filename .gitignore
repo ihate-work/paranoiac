@@ -6,3 +6,6 @@ dist/
 .env
 *.pem
 .chrome/
+# headless key-provider: local config + state (holds PSKs / pull-token)
+key-provider.yaml
+*.state.json

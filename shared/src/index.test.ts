@@ -4,7 +4,9 @@ import {
   requestOutcomeSchema,
   signedTokenRequestSchema,
   tokenRequestBodySchema,
-  wiRegistrationSchema,
+  enrollmentDecisionSchema,
+  enrollmentRequestSchema,
+  providerRegistrationSchema,
 } from "./index";
 
 const validBody = {
@@ -57,18 +59,33 @@ test("body schema rejects an invalid permission level", () => {
   expect(result.success).toBe(false);
 });
 
-test("WI registration requires a push subscription, never a PSK", () => {
-  const ok = wiRegistrationSchema.safeParse({
-    wiId: "wi_abcd1234",
+const pub = "A".repeat(43);
+
+test("provider registration needs a public key; push subscription is optional", () => {
+  expect(providerRegistrationSchema.safeParse({ publicKey: pub }).success).toBe(true);
+  expect(providerRegistrationSchema.safeParse({}).success).toBe(false);
+  expect(providerRegistrationSchema.safeParse({ publicKey: "short" }).success).toBe(false);
+});
+
+test("enrollment request carries a key, never a PSK", () => {
+  const ok = enrollmentRequestSchema.safeParse({
+    providerId: "B".repeat(22),
+    enrollId: validBody.requestId,
     label: "ci-runner",
-    pushSubscription: {
-      endpoint: "https://push.example.com/abc",
-      keys: { p256dh: "key", auth: "auth" },
-    },
+    publicKey: pub,
+    psk: "should-be-dropped",
   });
   expect(ok.success).toBe(true);
-  // A stray psk field is simply ignored by the schema (W never stores it).
   expect(Object.keys(ok.success ? ok.data : {})).not.toContain("psk");
+});
+
+test("an approved enrollment decision must carry wiId and confirm", () => {
+  const base = { enrollId: validBody.requestId };
+  expect(enrollmentDecisionSchema.safeParse({ ...base, status: "denied" }).success).toBe(true);
+  expect(enrollmentDecisionSchema.safeParse({ ...base, status: "approved" }).success).toBe(false);
+  expect(
+    enrollmentDecisionSchema.safeParse({ ...base, status: "approved", wiId: "wi_abcd1234", confirm: mac }).success,
+  ).toBe(true);
 });
 
 test("issued outcome carries an encrypted response; denied does not", () => {

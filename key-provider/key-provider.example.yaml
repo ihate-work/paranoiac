@@ -1,0 +1,22 @@
+# Headless key-provider config. Copy to key-provider.yaml and edit.
+# Re-read on EVERY decision and mint: edit policy / rotate the key without restarting.
+# See doc/milestone-v0.2-key-provider.md.
+
+relay: http://localhost:8787 # base URL of the relay (read at startup)
+# state: ./key-provider.state.json    # identity + pull-token + consumer PSKs (0600). Default: next to this file.
+mode: manual # manual | auto  (CLI --mode overrides). auto = policy mints with NO human.
+
+providers:
+  github-app:
+    appId: "123456"
+    privateKey: ~/keys/my-app.private-key.pem # plain file path, chmod 600; re-read at each mint
+# apiBase: https://api.github.com           # override for GHES / tests
+
+policy:
+  default: deny # unmatched requests: deny | ask (ask = hand to the REPL)
+  rules: [] # first match wins. Example:
+#  - label: devbox-agent            # consumer label as shown at enrollment (+ optional `wi: wi_…` pin)
+#    provider: github-app
+#    repos: ["acme/*", "me/widgets"]  # owner/repo globs
+#    maxPermissions: { contents: write }   # ceiling; omitted = only contents: read
+#    action: allow                  # allow (default) | deny

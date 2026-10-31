@@ -1,0 +1,88 @@
+import type { Scope } from "@paranoiac/shared";
+import { expect, test } from "vitest";
+import { evaluate, globToRegExp, permissionsWithin, policySchema } from "../src";
+
+const scope = (
+  repo: string,
+  permissions?: Record<string, "read" | "write" | "admin">,
+  owner = "acme",
+): Scope => ({
+  provider: "github-app",
+  owner,
+  repo,
+  ...(permissions ? { permissions } : {}),
+});
+const who = { label: "devbox", wiId: "wi_aaaaaaaaaaaa" };
+const policy = (p: unknown) => policySchema.parse(p);
+
+test("globs: wildcard, case-insensitive, anchored, regex chars literal", () => {
+  expect(globToRegExp("acme/*").test("ACME/widgets")).toBe(true);
+  expect(globToRegExp("acme/w*").test("acme/gadgets")).toBe(false);
+  expect(globToRegExp("a.me/x").test("acme/x")).toBe(false);
+  expect(globToRegExp("acme/x").test("acme/xy")).toBe(false);
+});
+
+test("permission ordering", () => {
+  expect(permissionsWithin({ contents: "read" }, { contents: "write" })).toBe(true);
+  expect(permissionsWithin({ contents: "write" }, { contents: "read" })).toBe(false);
+  expect(permissionsWithin({ issues: "read" }, { contents: "admin" })).toBe(false);
+  expect(permissionsWithin({}, {})).toBe(true);
+});
+
+test("default is deny with no rules; `ask` default is honoured", () => {
+  expect(evaluate(policy({}), who, scope("w")).action).toBe("deny");
+  expect(evaluate(policy({ default: "ask" }), who, scope("w")).action).toBe("ask");
+});
+
+test("allow rule by label + repo glob, read-only by default", () => {
+  const p = policy({ rules: [{ label: "devbox", provider: "github-app", repos: ["acme/*"] }] });
+  expect(evaluate(p, who, scope("widgets")).action).toBe("allow");
+  expect(evaluate(p, who, scope("widgets", { contents: "write" })).action).toBe("deny"); // exceeds implicit ceiling
+  expect(evaluate(p, who, scope("x", undefined, "other")).action).toBe("deny");
+  expect(evaluate(p, { ...who, label: "other" }, scope("widgets")).action).toBe("deny");
+});
+
+test("maxPermissions lifts the ceiling; exceeding it falls through to later rules / default", () => {
+  const p = policy({
+    default: "ask",
+    rules: [{
+      label: "devbox",
+      provider: "github-app",
+      repos: ["acme/*"],
+      maxPermissions: { contents: "write" },
+    }],
+  });
+  expect(evaluate(p, who, scope("w", { contents: "write" })).action).toBe("allow");
+  expect(evaluate(p, who, scope("w", { contents: "admin" })).action).toBe("ask");
+  expect(evaluate(p, who, scope("w", { contents: "read", issues: "read" })).action).toBe("ask");
+});
+
+test("first match wins: an explicit deny before a broad allow", () => {
+  const p = policy({
+    rules: [
+      { provider: "github-app", repos: ["acme/secret"], action: "deny" },
+      { provider: "github-app", repos: ["acme/*"] },
+    ],
+  });
+  expect(evaluate(p, who, scope("secret"))).toMatchObject({ action: "deny", rule: 0 });
+  expect(evaluate(p, who, scope("other"))).toMatchObject({ action: "allow", rule: 1 });
+});
+
+test("a wi pin disambiguates same-label consumers", () => {
+  const p = policy({
+    rules: [{ label: "devbox", wi: "wi_aaaaaaaaaaaa", provider: "github-app", repos: ["acme/*"] }],
+  });
+  expect(evaluate(p, who, scope("w")).action).toBe("allow");
+  expect(evaluate(p, { ...who, wiId: "wi_bbbbbbbbbbbb" }, scope("w")).action).toBe("deny");
+});
+
+test("the stub rule (empty repos) matches nothing", () => {
+  const p = policy({ rules: [{ label: "devbox", provider: "github-app", repos: [] }] });
+  expect(evaluate(p, who, scope("w")).action).toBe("deny");
+});
+
+test("schema rejects an unknown provider / action", () => {
+  expect(policySchema.safeParse({ rules: [{ provider: "aws", repos: [] }] }).success).toBe(false);
+  expect(policySchema.safeParse({ rules: [{ provider: "github-app", action: "maybe" }] }).success)
+    .toBe(false);
+});

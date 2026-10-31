@@ -2,11 +2,14 @@ packages:
   - shared
   - api
   - webui
+  - key-provider
 
 catalog:
   "@cloudflare/workers-types": ^4.20250121.0
   "@preact/preset-vite": ^2.10.1
+  "@hono/node-server": ^1.13.7
   "@puppeteer/browsers": ^3.0.4
+  "@types/node": ^22.10.5
   chrome-devtools-mcp: ^1.1.0
   dprint: ^0.54.0
   drizzle-kit: ^0.30.2
@@ -18,8 +21,10 @@ catalog:
   primereact: ^10.9.2
   puppeteer-core: ^25.1.0
   taze: ^19.14.1
+  tsx: ^4.19.2
   typescript: ^5.7.3
   vite: ^6.0.7
   vitest: ^4.1.7
   wrangler: ^3.103.2
+  yaml: ^2.7.0
   zod: ^3.24.1

@@ -1,7 +1,7 @@
 # Development
 
-`paranoiac` is a pnpm workspace: `shared/`, `api/`, `webui/`, plus the
-`cli/paranoiac` bash workload-identity client.
+`paranoiac` is a pnpm workspace: `shared/`, `api/`, `key-provider/`, `webui/`,
+plus the `cli/paranoiac` bash key-consumer client.
 
 ## Prerequisites
 
@@ -18,8 +18,9 @@ pnpm install
 
 - `shared/` — zod schemas + the H⇄WI crypto contract. No build step; consumed as TypeScript source.
 - `api/` — hono **blind relay** + audit. Drizzle ORM over Cloudflare D1, zod for validation. Runs on Cloudflare Workers via wrangler. Holds no GitHub secret.
-- `webui/` — the device (H): Vite + preact + PrimeReact PWA (enrollment, approvals, workloads, audit). Crypto + flows in `src/lib/`, screens in `src/views/`.
-- `cli/paranoiac` — bash WI client (bash + openssl + curl + jq); interop test `make test-cli`.
+- `key-provider/` — `@paranoiac/key-provider`. The core (crypto, X25519 enrollment, `KeyProvider` interface + `github-app`, relay client, approve/deny flow, policy) is browser-safe; `src/node/` is the **headless daemon** (state file, reloadable YAML config/policy, readline REPL, `cli.ts`). See [doc/milestone-v0.2-key-provider.md](./doc/milestone-v0.2-key-provider.md).
+- `webui/` — the browser device: Vite + preact + PrimeReact PWA. **Currently broken** against the v0.2 relay (it still uses the v0.1 WI-generation flow) and excluded from the root `typecheck`/`test`; porting it onto `key-provider` core is on the backlog in the v0.2 doc.
+- `cli/paranoiac` — bash key-consumer client (bash + openssl + curl + jq): `enroll`, `request-github-token`, `git-credential`. To be renamed `key-consumer`/`cmiw`. Tested by `make test-cli`.
 
 ## Common commands
 
@@ -28,7 +29,8 @@ Run from the repo root:
 ```sh
 pnpm typecheck          # typecheck every package
 pnpm dev:api            # wrangler dev  (http://localhost:8787)
-pnpm dev:webui          # vite dev      (proxies relay paths -> :8787)
+pnpm dev:webui          # vite dev      (proxies relay paths -> :8787; webui is broken, see Layout)
+pnpm provider --config key-provider.yaml   # headless key-provider daemon + REPL
 ```
 
 Per package: `pnpm --filter @paranoiac/api <script>` etc.
@@ -36,8 +38,9 @@ Per package: `pnpm --filter @paranoiac/api <script>` etc.
 ## Testing
 
 ```sh
-make test           # unit tests (vitest) across all packages
-make e2e            # browser e2e tests, headed (default)
+make test           # unit tests (vitest) across all packages except webui, plus test-cli
+make test-cli       # full stack, no browser: relay (local D1) + daemon + the real bash client
+make e2e            # browser e2e tests, headed (default; webui — currently broken, see Layout)
 make e2e-headless   # browser e2e tests, headless
 ```
 
@@ -72,12 +75,31 @@ make mcp            # start chrome-devtools-mcp against the pinned Chrome + prof
 The MCP and e2e share `.chrome/profile/`, so don't run them at the same time —
 Chrome locks the profile directory.
 
+## Headless key-provider (`key-provider/`)
+
+A browserless stand-in for the device, for testing the consumer half and the
+relay (it **breaks the human-in-the-loop model** — read the Security posture in
+the v0.2 doc). Copy `key-provider/key-provider.example.yaml` to
+`key-provider.yaml` (gitignored), point `privateKey` at the App PEM, then:
+
+```sh
+pnpm provider --config key-provider.yaml            # manual: you approve in the REPL
+pnpm provider --config key-provider.yaml --mode auto # policy mints with no human
+```
+
+On start it prints the `paranoiac enroll --relay … --provider …` line for the
+consumer. The config (policy, PEM path) is re-read on every decision — no
+restart. Enrollment always needs a human: compare the fingerprint the consumer
+prints with the one the REPL shows, then `approve <n>`.
+
 ## API (`api/`)
 
-`api/` is a **blind relay** (see [doc/milestone-v0.1.md](./doc/milestone-v0.1.md)),
-not a token minter. Endpoints (validated with schemas from `@paranoiac/shared`):
-`/wi/register`, `/wi/revoke`, `/request`, `/pending`, `/outcome`, `/response`,
-`/audit`, `/push/key`. It holds no GitHub secret — the private key lives only on
+`api/` is a **blind relay** (see [doc/milestone-v0.1.md](./doc/milestone-v0.1.md)
+and [v0.2](./doc/milestone-v0.2-key-provider.md)), not a token minter. Endpoints
+(validated with schemas from `@paranoiac/shared`): `/provider/register`,
+`/provider/:id`, `/enroll`, `/enroll/response`, `/enroll/decision`, `/pending`
+(aggregate long-poll), `/request`, `/outcome`, `/response`, `/wi/revoke`,
+`/audit`, `/push/key`. DB-backed behaviour is tested against a real local D1. It holds no GitHub secret — the private key lives only on
 the device (H), and the device mints tokens against GitHub directly.
 
 ### Local secrets

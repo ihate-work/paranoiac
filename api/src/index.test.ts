@@ -2,8 +2,7 @@ import { expect, test } from "vitest";
 import app from "./index";
 
 // These tests exercise the validation/routing layer that runs *before* any D1
-// access, so a stub env is enough. DB-backed flows are covered by integration
-// tests (miniflare) — not wired up in v0.1.
+// access, so a stub env is enough. DB-backed flows are covered by relay.integration.test.ts.
 const env = { DB: {}, VAPID_PUBLIC_KEY: "", VAPID_PRIVATE_KEY: "" } as unknown as Env;
 
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -13,8 +12,18 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
     env,
   );
 
-test("registration rejects a missing push subscription", async () => {
-  const res = await post("/wi/register", { wiId: "wi_abcd1234", label: "ci" });
+test("provider registration rejects a missing public key", async () => {
+  const res = await post("/provider/register", {});
+  expect(res.status).toBe(400);
+});
+
+test("enroll rejects a malformed enrollment", async () => {
+  const res = await post("/enroll", { providerId: "short", enrollId: "nope" });
+  expect(res.status).toBe(400);
+});
+
+test("provider lookup rejects a malformed id", async () => {
+  const res = await app.request("/provider/short", { method: "GET" }, env);
   expect(res.status).toBe(400);
 });
 
@@ -41,9 +50,14 @@ test("revoke without a pull-token is unauthorized", async () => {
   expect(res.status).toBe(401);
 });
 
-test("pending requires a wiId", async () => {
+test("pending requires a provider pull-token", async () => {
   const res = await app.request("/pending", { method: "GET" }, env);
-  expect(res.status).toBe(400);
+  expect(res.status).toBe(401);
+});
+
+test("enrollment decisions require a provider pull-token", async () => {
+  const res = await post("/enroll/decision", { status: "denied", enrollId: "f47ac10b-58cc-4372-a567-0e02b2c3d479" });
+  expect(res.status).toBe(401);
 });
 
 test("response requires wiId and requestId", async () => {

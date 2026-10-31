@@ -1,0 +1,374 @@
+import type { PendingEnrollment, PendingRequest } from "@paranoiac/shared";
+import {
+  approve,
+  approveEnrollment,
+  type ConsumerRecord,
+  deny,
+  evaluate,
+  type FetchLike,
+  fingerprint,
+  type PolicyDecision,
+  type ProviderRelayPort,
+  type VerifiedRequest,
+  verifyPending,
+} from "../index";
+import { buildProviders, type ConfigSource } from "./config";
+import type { State, StateStore } from "./state";
+
+export type Mode = "auto" | "manual";
+
+export interface RequestItem {
+  kind: "request";
+  n: number;
+  key: string;
+  request: VerifiedRequest;
+  description: string;
+  /** What the policy says (advisory in manual mode). */
+  advice: PolicyDecision;
+}
+
+export interface EnrollItem {
+  kind: "enroll";
+  n: number;
+  key: string;
+  enrollId: string;
+  label: string;
+  consumerPublicKey: string;
+  /** The value the human compares against what the consumer printed. */
+  fingerprint: string;
+  observedIp?: string;
+  receivedAt: number;
+}
+
+export type Item = RequestItem | EnrollItem;
+
+export interface DaemonDeps {
+  state: StateStore;
+  relay: ProviderRelayPort;
+  config: ConfigSource;
+  fetch?: FetchLike;
+  /** Output sink (the REPL prints above its prompt). */
+  log: (line: string) => void;
+  /** Called when something needs a human (the REPL rings the bell). */
+  notify?: (item: Item) => void;
+  mode?: Mode;
+  now?: () => number;
+}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+  });
+
+/**
+ * The headless provider. Pulls pending work from the relay, authenticates it,
+ * and either decides it (auto mode + policy) or parks it in an inbox for the
+ * REPL. All human-facing actions (`approve`, `deny`, `revokeWi`, …) live here so
+ * the REPL stays a thin command layer and tests can drive the daemon directly.
+ */
+export class Daemon {
+  mode: Mode;
+  readonly items = new Map<number, Item>();
+  private seen = new Set<string>();
+  private busy = new Set<number>();
+  private counter = 0;
+  private state: State;
+  private lastConfigError?: string;
+  private warned = new Set<string>();
+
+  constructor(private d: DaemonDeps) {
+    this.mode = d.mode ?? "manual";
+    const s = d.state.load();
+    if (!s) throw new Error("state not initialised (run ensureRegistered first)");
+    this.state = s;
+  }
+
+  get providerId(): string {
+    return this.state.providerId;
+  }
+  get relayUrl(): string {
+    return this.state.relay;
+  }
+  get consumers(): readonly ConsumerRecord[] {
+    return this.state.wis;
+  }
+
+  private nowS(): number {
+    return Math.floor((this.d.now?.() ?? Date.now()) / 1000);
+  }
+
+  private log(line: string) {
+    this.d.log(line);
+  }
+
+  private warnOnce(msg: string) {
+    if (!this.warned.has(msg)) {
+      this.warned.add(msg);
+      this.log(`warning: ${msg}`);
+    }
+  }
+
+  /** Current config, surfacing (once per distinct message) when the file is broken. */
+  private loadConfig() {
+    const loaded = this.d.config.load();
+    if (loaded.error !== this.lastConfigError) {
+      this.lastConfigError = loaded.error;
+      this.log(
+        loaded.error
+          ? `config error (decisions fail closed until fixed): ${loaded.error}`
+          : "config OK again",
+      );
+    }
+    return loaded;
+  }
+
+  setMode(mode: Mode) {
+    this.mode = mode;
+  }
+
+  /* ------------------------------ ingestion ------------------------------ */
+
+  /** One relay fetch (long-polls for `waitSeconds`) + ingestion. */
+  async poll(waitSeconds = 0): Promise<void> {
+    const pending = await this.d.relay.pending(waitSeconds);
+    const live = new Set<string>();
+
+    for (const e of pending.enrollments) {
+      const key = `enroll:${e.enrollId}`;
+      live.add(key);
+      if (this.seen.has(key)) continue;
+      this.seen.add(key);
+      await this.ingestEnrollment(e, key);
+    }
+    for (const r of pending.requests) {
+      const key = `req:${r.signed.mac}`;
+      live.add(key);
+      if (this.seen.has(key)) continue;
+      this.seen.add(key);
+      await this.ingestRequest(r, key);
+    }
+
+    // Anything no longer pending at the relay expired or was settled elsewhere.
+    for (const [n, item] of this.items) {
+      if (!live.has(item.key) && !this.busy.has(n)) {
+        this.items.delete(n);
+        this.log(`#${n} is no longer pending (expired or settled elsewhere)`);
+      }
+    }
+    this.seen = new Set([...this.seen].filter((k) => live.has(k)));
+  }
+
+  private async ingestEnrollment(e: PendingEnrollment, key: string) {
+    const item: EnrollItem = {
+      kind: "enroll",
+      n: ++this.counter,
+      key,
+      enrollId: e.enrollId,
+      label: e.label,
+      consumerPublicKey: e.publicKey,
+      fingerprint: await fingerprint(e.publicKey),
+      observedIp: e.observedIp,
+      receivedAt: e.receivedAt,
+    };
+    this.items.set(item.n, item);
+    this.log(
+      `enrollment #${item.n} from "${item.label}" fingerprint ${item.fingerprint} — compare it with the consumer, then 'approve ${item.n}'`,
+    );
+    this.d.notify?.(item);
+  }
+
+  private async ingestRequest(r: PendingRequest, key: string) {
+    const v = await verifyPending(r, this.state.wis as ConsumerRecord[], this.nowS());
+    if (!v.ok) {
+      this.log(`dropped request: ${v.reason}`);
+      return;
+    }
+    const { config, error } = this.loadConfig();
+    const providers = buildProviders(config, this.d.config, {
+      fetch: this.d.fetch,
+      warn: (m) => this.warnOnce(m),
+    });
+    const description = providers[v.request.body.scope.provider]?.describe(v.request.body.scope)
+      ?? `${v.request.body.scope.provider} (not configured)`;
+    const advice: PolicyDecision = error
+      ? { action: "ask", reason: "config invalid; failing closed" }
+      : evaluate(
+        config.policy,
+        { label: v.request.wi.label, wiId: v.request.wi.wiId },
+        v.request.body.scope,
+      );
+
+    if (this.mode === "auto" && advice.action !== "ask") {
+      const who = `"${v.request.wi.label}" ${description}`;
+      if (advice.action === "allow") {
+        const outcome = await approve(v.request, providers);
+        await this.d.relay.postOutcome(outcome);
+        this.log(
+          `auto: ${outcome.status}${
+            outcome.status === "error" ? ` (${outcome.detail})` : ""
+          } ${who} [${advice.reason}]`,
+        );
+      } else {
+        await this.d.relay.postOutcome(deny(v.request));
+        this.log(`auto: denied ${who} [${advice.reason}]`);
+      }
+      return;
+    }
+
+    const item: RequestItem = {
+      kind: "request",
+      n: ++this.counter,
+      key,
+      request: v.request,
+      description,
+      advice,
+    };
+    this.items.set(item.n, item);
+    this.log(
+      `request #${item.n} "${v.request.wi.label}" ${description} — policy: ${advice.action} (${advice.reason})`,
+    );
+    this.d.notify?.(item);
+  }
+
+  /* ------------------------------- actions -------------------------------- */
+
+  private claim(n: number): Item {
+    const item = this.items.get(n);
+    if (!item) throw new Error(`no pending item #${n}`);
+    if (this.busy.has(n)) throw new Error(`#${n} is already being handled`);
+    this.busy.add(n);
+    return item;
+  }
+
+  async approve(n: number): Promise<string> {
+    const item = this.claim(n);
+    try {
+      if (item.kind === "request") {
+        const { config } = this.loadConfig();
+        const providers = buildProviders(config, this.d.config, {
+          fetch: this.d.fetch,
+          warn: (m) => this.warnOnce(m),
+        });
+        const outcome = await approve(item.request, providers);
+        await this.d.relay.postOutcome(outcome);
+        this.items.delete(n);
+        return outcome.status === "issued"
+          ? `#${n} approved: token issued to "${item.request.wi.label}"`
+          : `#${n} approved but mint failed: ${
+            outcome.status === "error" ? outcome.detail : outcome.status
+          }`;
+      }
+
+      const a = await approveEnrollment(
+        {
+          providerId: this.state.providerId,
+          publicKey: this.state.publicKey,
+          privateKey: this.state.privateKey,
+        },
+        { enrollId: item.enrollId, consumerPublicKey: item.consumerPublicKey },
+      );
+      // Persist the PSK before telling the relay, so a crash can't leave a
+      // registered consumer we hold no key for.
+      const wi: ConsumerRecord = {
+        wiId: a.wiId,
+        psk: a.psk,
+        label: item.label,
+        enrolledAt: new Date().toISOString(),
+      };
+      const next: State = { ...this.state, wis: [...this.state.wis, wi] };
+      this.d.state.save(next);
+      try {
+        await this.d.relay.decideEnrollment({
+          status: "approved",
+          enrollId: item.enrollId,
+          wiId: a.wiId,
+          confirm: a.confirm,
+        });
+      } catch (err) {
+        this.d.state.save(this.state);
+        throw err;
+      }
+      this.state = next;
+      this.items.delete(n);
+      const stubbed = this.d.config.appendStubRule(item.label);
+      return `#${n} enrolled "${item.label}" as ${a.wiId}`
+        + (stubbed
+          ? ` (added a stub policy rule for label "${item.label}"; list its repos in the config)`
+          : "");
+    } finally {
+      this.busy.delete(n);
+    }
+  }
+
+  async deny(n: number): Promise<string> {
+    const item = this.claim(n);
+    try {
+      if (item.kind === "request") {
+        await this.d.relay.postOutcome(deny(item.request));
+        this.items.delete(n);
+        return `#${n} denied`;
+      }
+      await this.d.relay.decideEnrollment({ status: "denied", enrollId: item.enrollId });
+      this.items.delete(n);
+      return `#${n} enrollment from "${item.label}" denied`;
+    } finally {
+      this.busy.delete(n);
+    }
+  }
+
+  /** Revoke by wiId or (unique) label: unenroll locally and at the relay. */
+  async revokeWi(ref: string): Promise<string> {
+    const byId = this.state.wis.filter((w) => w.wiId === ref);
+    const matches = byId.length ? byId : this.state.wis.filter((w) => w.label === ref);
+    if (matches.length === 0) throw new Error(`no consumer matches "${ref}"`);
+    if (matches.length > 1) {
+      throw new Error(
+        `label "${ref}" is ambiguous; use a wiId: ${matches.map((m) => m.wiId).join(", ")}`,
+      );
+    }
+    const wi = matches[0]!;
+    try {
+      await this.d.relay.revokeWi(wi.wiId);
+    } catch (err) {
+      // 404 = the relay never had it / already revoked; the local removal is what matters.
+      if (!(err instanceof Error) || !/\(404\)/.test(err.message)) throw err;
+    }
+    const next: State = { ...this.state, wis: this.state.wis.filter((w) => w.wiId !== wi.wiId) };
+    this.d.state.save(next);
+    this.state = next;
+    for (const [n, item] of this.items) {
+      if (item.kind === "request" && item.request.wi.wiId === wi.wiId) this.items.delete(n);
+    }
+    return `revoked "${wi.label}" (${wi.wiId}); tokens already issued live until they expire`;
+  }
+
+  audit(limit = 10) {
+    return this.d.relay.audit(limit);
+  }
+
+  /* -------------------------------- loop ---------------------------------- */
+
+  /** Poll until aborted. Errors back off; a fast-returning relay can't spin us. */
+  async run(signal: AbortSignal, waitSeconds = 25): Promise<void> {
+    let backoff = 1000;
+    while (!signal.aborted) {
+      const started = Date.now();
+      try {
+        await this.poll(waitSeconds);
+        backoff = 1000;
+        const took = Date.now() - started;
+        if (took < 500) await sleep(500 - took, signal);
+      } catch (err) {
+        if (signal.aborted) return;
+        this.log(
+          `relay error: ${err instanceof Error ? err.message : err} (retrying in ${
+            Math.round(backoff / 1000)
+          }s)`,
+        );
+        await sleep(backoff, signal);
+        backoff = Math.min(backoff * 2, 30_000);
+      }
+    }
+  }
+}

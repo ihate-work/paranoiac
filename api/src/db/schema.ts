@@ -7,20 +7,48 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
  * data, opaque ciphertext, and audit metadata only. See doc/milestone-v0.1.md.
  */
 
-/** A workload identity H has registered. `pullTokenHash` authenticates H to W. */
+/**
+ * A key-provider (the browser device or the headless daemon). `publicKey` is its
+ * long-term X25519 key (consumers pin it via `providerId`). `pullTokenHash`
+ * authenticates the provider to W; W never stores the raw token.
+ */
+export const providers = sqliteTable("providers", {
+  providerId: text("provider_id").primaryKey(),
+  /** base64url raw X25519 public key. */
+  publicKey: text("public_key").notNull(),
+  /** Optional JSON WebPush subscription. Headless providers long-poll instead. */
+  pushSubscription: text("push_subscription"),
+  /** SHA-256 hex of the pull-token issued at registration (never stored raw). */
+  pullTokenHash: text("pull_token_hash").notNull().unique(),
+  createdAt: text("created_at").notNull().default(sql`(current_timestamp)`),
+});
+
+/** A consumer (WI) a provider has accepted. Created when an enrollment is approved. */
 export const wiRegistrations = sqliteTable("wi_registrations", {
   wiId: text("wi_id").primaryKey(),
+  providerId: text("provider_id").notNull(),
   label: text("label").notNull(),
-  /** JSON WebPush subscription, used to notify H of a pending request. */
-  pushSubscription: text("push_subscription").notNull(),
-  /** SHA-256 hex of the pull-token issued to H at registration (never stored raw). */
-  pullTokenHash: text("pull_token_hash").notNull(),
   createdAt: text("created_at").notNull().default(sql`(current_timestamp)`),
   /** Set on revocation; a revoked registration routes/authenticates nothing. */
   revokedAt: text("revoked_at"),
 });
 
-/** A WI request awaiting H's approval. Body is HMAC-signed (W cannot forge it). */
+/** A consumer's enrollment request, and (once decided) the provider's answer. */
+export const enrollments = sqliteTable("enrollments", {
+  enrollId: text("enroll_id").primaryKey(),
+  providerId: text("provider_id").notNull(),
+  label: text("label").notNull(),
+  /** base64url raw X25519 public key of the consumer (ephemeral). */
+  publicKey: text("public_key").notNull(),
+  observedIp: text("observed_ip"),
+  /** Unix seconds; entries older than the enrollment TTL are pruned. */
+  receivedAt: integer("received_at").notNull(),
+  status: text("status", { enum: ["pending", "approved", "denied"] }).notNull().default("pending"),
+  wiId: text("wi_id"),
+  confirm: text("confirm"),
+});
+
+/** A WI request awaiting the provider's decision. Body is HMAC-signed (W cannot forge it). */
 export const pendingRequests = sqliteTable("pending_requests", {
   requestId: text("request_id").primaryKey(),
   wiId: text("wi_id").notNull(),
@@ -55,7 +83,9 @@ export const auditLog = sqliteTable("audit_log", {
   detail: text("detail"),
 });
 
+export type Provider = typeof providers.$inferSelect;
 export type WiRegistration = typeof wiRegistrations.$inferSelect;
+export type Enrollment = typeof enrollments.$inferSelect;
 export type PendingRequestRow = typeof pendingRequests.$inferSelect;
 export type ResponseRow = typeof responses.$inferSelect;
 export type AuditLog = typeof auditLog.$inferSelect;
