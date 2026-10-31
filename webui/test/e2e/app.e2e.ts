@@ -25,9 +25,9 @@ test("renders the app shell in a real browser", async () => {
   const page = await browser.newPage();
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(
-    () => document.body.textContent?.includes("Zero-trust token broker."),
+    () => document.body.textContent?.includes("Enroll this device"),
   );
   const text = await page.evaluate(() => document.body.textContent ?? "");
-  expect(text).toContain("Zero-trust token broker.");
+  expect(text).toContain("Enroll this device");
   await page.close();
 });
