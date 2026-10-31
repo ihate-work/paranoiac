@@ -13,7 +13,7 @@ dev:
 # Only the relay (wrangler dev on :8787), with the local D1 migrated first.
 api:
 	pnpm --filter @paranoiac/api db:migrate:local
-	pnpm --filter @paranoiac/api dev
+	pnpm --filter @paranoiac/api dev --var LOG_REQUESTS:1
 
 # Wipe the local relay database (registered providers, enrollments, audit). Needed when
 # the schema was regenerated while v0.x was undeployed.

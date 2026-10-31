@@ -5,4 +5,6 @@ interface Env {
   VAPID_PUBLIC_KEY: string;
   VAPID_PRIVATE_KEY: string;
   VAPID_SUBJECT?: string;
+  /** Set (to anything but "" / "0") to log one line per request. Off by default. */
+  LOG_REQUESTS?: string;
 }

@@ -55,6 +55,20 @@ type Ctx = { Bindings: Env };
 
 const app = new Hono<Ctx>();
 
+// Opt-in request log (`make api` turns it on). Method, path+query, status, ms. Never
+// headers or bodies, so pull-tokens and ciphertext stay out of the log.
+app.use(async (c, next) => {
+  const t0 = Date.now();
+  await next();
+  const on = c.env?.LOG_REQUESTS;
+  if (on && on !== "0") {
+    const url = new URL(c.req.url);
+    console.log(
+      `${c.req.method} ${url.pathname}${url.search} ${c.res.status} ${Date.now() - t0}ms`,
+    );
+  }
+});
+
 const nowS = () => Math.floor(Date.now() / 1000);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

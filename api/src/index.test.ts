@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import app from "./index";
 
 // These tests exercise the validation/routing layer that runs *before* any D1
@@ -15,6 +15,23 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
     },
     env,
   );
+
+test("request logging is opt-in and logs method, path, status, never headers", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await app.request("/provider/short", { headers: { authorization: "Bearer secret" } }, env);
+    expect(log).not.toHaveBeenCalled();
+    await app.request(
+      "/provider/short?x=1",
+      { headers: { authorization: "Bearer secret" } },
+      { ...env, LOG_REQUESTS: "1" },
+    );
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0]![0]).toMatch(/^GET \/provider\/short\?x=1 400 \d+ms$/);
+  } finally {
+    log.mockRestore();
+  }
+});
 
 test("provider registration rejects a missing public key", async () => {
   const res = await post("/provider/register", {});
