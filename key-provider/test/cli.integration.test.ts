@@ -409,10 +409,11 @@ test(
     });
     expect(Number(kv.password_expiry_utc)).toBeGreaterThan(Date.now() / 1000);
 
-    const w = await runCli(["git-credential", "get"], {
-      ...t.env,
-      PARANOIAC_PERMS: "contents=write",
-    }, "protocol=https\nhost=github.com\npath=acme/gadgets\n\n").done;
+    const w = await runCli(
+      ["git-credential", "get"],
+      t.env,
+      "protocol=https\nhost=github.com\npath=acme/gadgets\n\n",
+    ).done;
     expect(w.stdout).toContain("password=ghs_fake_gadgets_contents");
     expect(t.ghCalls.at(-1)!.body.permissions).toEqual({ contents: "write" });
 

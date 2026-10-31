@@ -195,7 +195,7 @@ latency = interval); SSE (awkward on Workers/D1).
 - `git-credential get|store|erase` — the git credential-helper protocol,
   ported from tokenbroker's helper (`host=github.com`, `useHttpPath`,
   `username=x-access-token`). Emits `password_expiry_utc` so git's `cache`
-  helper can hold the token; permissions via `PARANOIAC_PERMS=contents=write`.
+  helper can hold the token; always asks for `contents=write` (git passes no flags).
   Setup:
   ```sh
   git config --global credential.https://github.com.useHttpPath true

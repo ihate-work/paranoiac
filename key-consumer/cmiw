@@ -189,7 +189,7 @@ cmd_enroll() {
 TOKEN="" EXPIRES_AT=""
 
 # $1 owner, $2 repo, $3 reason (may be empty), $4 permissions as a JSON object ("" = DEFAULT_PERMS)
-DEFAULT_PERMS='{"contents":"write"}'   # git push needs write; override with --perm / PARANOIAC_PERMS
+DEFAULT_PERMS='{"contents":"write"}'   # git push needs write; `request-github-token --perm` overrides
 request_github_token() {
   local owner="$1" repo="$2" reason="$3" perms="${4:-$DEFAULT_PERMS}"
   load_identity
