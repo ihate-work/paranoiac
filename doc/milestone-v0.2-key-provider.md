@@ -82,7 +82,8 @@ kept, an error is shown, and decisions fail closed (`ask`/`deny`) until it parse
 relay: https://paranoiac.example.workers.dev
 state: ./key-provider.state.json
 providers:
-  github-app:
+  my-app: # any name; `type` picks the kind (defaults to the name)
+    type: github-app
     appId: "3656708"
     privateKey: ~/keys/app.pem # plain file path, read at each mint
 # apiBase: https://api.github.com   # override for tests / GHES

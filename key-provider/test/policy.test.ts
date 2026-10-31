@@ -98,7 +98,20 @@ test("unknown keys are rejected instead of silently ignored", async () => {
   expect(configSchema.safeParse(base).success).toBe(true);
   // a free-form provider name, a top-level typo, and a misspelled rule key must all fail
   expect(configSchema.safeParse({ ...base, providers: { "my-app": { appId: "1" } } }).success)
-    .toBe(false);
+    .toBe(false); // no type, and the name is not a known type
+  expect(
+    configSchema.safeParse({
+      ...base,
+      providers: { "ihate-cred": { type: "github-app", appId: 1, privateKey: "k.pem" } },
+    }).success,
+  ).toBe(true); // named instance
+  expect(
+    configSchema.safeParse({
+      ...base,
+      providers: { "github-app": { appId: 1, privateKey: "k.pem" } },
+    })
+      .success,
+  ).toBe(true); // type defaults to the name
   expect(configSchema.safeParse({ ...base, polcy: {} }).success).toBe(false);
   expect(
     configSchema.safeParse({

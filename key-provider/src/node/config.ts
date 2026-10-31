@@ -10,28 +10,42 @@ import {
   type ProviderRegistry,
 } from "../index";
 
+const githubAppConfigSchema = z.object({
+  type: z.literal("github-app"),
+  appId: z.coerce.string().min(1),
+  /** Path to the App's private key PEM. Re-read on every mint. */
+  privateKey: z.string().min(1),
+  /** Override for tests / GitHub Enterprise Server. */
+  apiBase: z.string().url().optional(),
+}).strict();
+
+/** An omitted `type` defaults to the instance name. */
+function withDefaultType(providers: unknown): unknown {
+  if (providers === null || typeof providers !== "object") return providers;
+  return Object.fromEntries(
+    Object.entries(providers).map(([name, v]) => [
+      name,
+      v !== null && typeof v === "object" && !("type" in v) ? { type: name, ...v } : v,
+    ]),
+  );
+}
+
 export const configSchema = z.object({
   /** Base URL of the relay (W). Read at startup. */
   relay: z.string().url(),
   /** State file path (identity, pull-token, enrolled consumers). Default: next to the config. */
   state: z.string().optional(),
   mode: z.enum(["manual", "auto"]).default("manual"),
+  /**
+   * Named provider instances: `providers: { <name>: { type: github-app, … } }`.
+   * `type` defaults to the name, so `github-app: { appId, … }` still works.
+   */
   providers: z.preprocess(
-    (v) => v ?? undefined,
-    z
-      .object({
-        "github-app": z
-          .object({
-            appId: z.coerce.string().min(1),
-            /** Path to the App's private key PEM. Re-read on every mint. */
-            privateKey: z.string().min(1),
-            /** Override for tests / GitHub Enterprise Server. */
-            apiBase: z.string().url().optional(),
-          })
-          .optional(),
-      })
-      .strict() // provider keys are fixed ids (`github-app`), not free-form names
-      .default({}),
+    (v) => withDefaultType(v ?? undefined),
+    z.record(
+      z.string().min(1),
+      z.discriminatedUnion("type", [githubAppConfigSchema]),
+    ).default({}),
   ),
   policy: z.preprocess((v) => v ?? undefined, policySchema.default({})),
 }).strict();
@@ -129,13 +143,18 @@ export function buildProviders(
   opts: { fetch?: FetchLike; warn: (msg: string) => void },
 ): ProviderRegistry {
   const out: ProviderRegistry = {};
-  const gh = config.providers["github-app"];
-  if (gh) {
-    const keyPath = source.resolvePath(gh.privateKey);
-    out["github-app"] = createGithubAppProvider({
-      appId: gh.appId,
+  for (const [name, p] of Object.entries(config.providers)) {
+    // The request scope names a provider *type*, so one instance per type for now.
+    if (out[p.type]) {
+      throw new Error(
+        `providers.${name}: a second ${p.type} provider; only one per type is supported yet`,
+      );
+    }
+    const keyPath = source.resolvePath(p.privateKey);
+    out[p.type] = createGithubAppProvider({
+      appId: p.appId,
       readPrivateKey: () => readSecretFile(keyPath, opts.warn),
-      apiBase: gh.apiBase,
+      apiBase: p.apiBase,
       fetch: opts.fetch,
     });
   }

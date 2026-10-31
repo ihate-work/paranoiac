@@ -52,7 +52,7 @@ export async function main(
   const source = new ConfigSource(resolve(process.env.INIT_CWD ?? process.cwd(), values.config));
   const { config } = source.load();
   const store = new StateStore(source.statePath(config));
-  if (!config.providers["github-app"]) {
+  if (Object.keys(config.providers).length === 0) {
     io.stderr.write(
       "key-provider: warning: no provider configured under `providers:`; every request will fail\n",
     );

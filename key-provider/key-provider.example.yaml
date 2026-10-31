@@ -7,7 +7,8 @@ relay: http://localhost:8787 # base URL of the relay (read at startup)
 mode: manual # manual | auto  (CLI --mode overrides). auto = policy mints with NO human.
 
 providers:
-  github-app:
+  my-app: # any name; `type` picks the kind (more types later)
+    type: github-app
     appId: "123456"
     privateKey: ~/keys/my-app.private-key.pem # plain file path, chmod 600; re-read at each mint
 # apiBase: https://api.github.com           # override for GHES / tests
