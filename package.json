@@ -9,8 +9,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "pnpm -r --filter '!@paranoiac/webui' build",
-    "typecheck": "pnpm -r --filter '!@paranoiac/webui' typecheck",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
     "dev:api": "pnpm --filter @paranoiac/api dev",
     "dev:webui": "pnpm --filter @paranoiac/webui dev",
     "fmt": "dprint fmt",

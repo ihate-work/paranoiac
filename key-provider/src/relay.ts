@@ -3,6 +3,7 @@ import {
   type EnrollmentDecision,
   type ProviderPending,
   providerPendingSchema,
+  type PushSubscription,
   type RequestOutcome,
 } from "@paranoiac/shared";
 import type { FetchLike } from "./provider";
@@ -20,16 +21,17 @@ async function json<T>(f: FetchLike, url: string, path: string, init?: RequestIn
   return res.json() as Promise<T>;
 }
 
-/** Register a new provider; returns the pull-token to persist (shown once by W). */
+/** Register a new provider (optionally with a WebPush subscription); returns the pull-token to persist (shown once by W). */
 export function registerProvider(
   base: string,
   publicKey: string,
   f: FetchLike = globalThis.fetch as FetchLike,
+  pushSubscription?: PushSubscription,
 ): Promise<{ providerId: string; pullToken: string }> {
   return json(f, `${base}/provider/register`, "/provider/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ publicKey }),
+    body: JSON.stringify({ publicKey, pushSubscription }),
   });
 }
 

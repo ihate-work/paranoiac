@@ -19,7 +19,7 @@ pnpm install
 - `shared/` — zod schemas + the H⇄WI crypto contract. No build step; consumed as TypeScript source.
 - `api/` — hono **blind relay** + audit. Drizzle ORM over Cloudflare D1, zod for validation. Runs on Cloudflare Workers via wrangler. Holds no GitHub secret.
 - `key-provider/` — `@paranoiac/key-provider`. The core (crypto, X25519 enrollment, `KeyProvider` interface + `github-app`, relay client, approve/deny flow, policy) is browser-safe; `src/node/` is the **headless daemon** (state file, reloadable YAML config/policy, readline REPL, `cli.ts`). See [doc/milestone-v0.2-key-provider.md](./doc/milestone-v0.2-key-provider.md).
-- `webui/` — the browser device: Vite + preact + PrimeReact PWA. **Currently broken** against the v0.2 relay (it still uses the v0.1 WI-generation flow) and excluded from the root `typecheck`/`test`; porting it onto `key-provider` core is on the backlog in the v0.2 doc.
+- `webui/` — the browser device: Vite + preact + PrimeReact PWA. A manual key-provider front-end built on the `key-provider` core: unlock the PRF-encrypted vault (PEM + provider identity + consumer PSKs), then Inbox (enrollments + token requests, polled), Consumers (enroll command, revoke) and Audit. No policy or auto mode — the human is the gate.
 - `key-consumer/cmiw` — bash key-consumer client (bash + openssl + curl + jq): `enroll`, `request-github-token`, `git-credential`. Tested by `make test-cli`.
 
 ## Common commands
@@ -29,7 +29,7 @@ Run from the repo root:
 ```sh
 pnpm typecheck          # typecheck every package
 pnpm dev:api            # wrangler dev  (http://localhost:8787)
-pnpm dev:webui          # vite dev      (proxies relay paths -> :8787; webui is broken, see Layout)
+pnpm dev:webui          # vite dev      (proxies relay paths -> :8787)
 pnpm provider --config key-provider.yaml   # headless key-provider daemon + REPL
 ```
 
@@ -38,9 +38,9 @@ Per package: `pnpm --filter @paranoiac/api <script>` etc.
 ## Testing
 
 ```sh
-make test           # unit tests (vitest) across all packages except webui, plus test-cli
+make test           # unit tests (vitest) across all packages, plus test-cli
 make test-cli       # full stack, no browser: relay (local D1) + daemon + the real bash client
-make e2e            # browser e2e tests, headed (default; webui — currently broken, see Layout)
+make e2e            # browser e2e tests, headed (default; app-shell smoke test only)
 make e2e-headless   # browser e2e tests, headless
 ```
 
@@ -127,4 +127,4 @@ pnpm --filter @paranoiac/api db:migrate        # apply to remote D1
 
 ## WebUI (`webui/`)
 
-PrimeReact targets React, so `vite.config.ts` and `tsconfig.json` alias `react`/`react-dom` to `preact/compat`. The dev server proxies the relay paths (`/consumer`, `/request`, `/pending`, `/outcome`, `/response`, `/audit`, `/push`) to the local api worker, and allows `?raw`-importing `key-consumer/cmiw` from the repo root.
+PrimeReact targets React, so `vite.config.ts` and `tsconfig.json` alias `react`/`react-dom` to `preact/compat`. The dev server proxies the relay paths (`/provider`, `/enroll`, `/consumer`, `/request`, `/pending`, `/outcome`, `/response`, `/audit`, `/push`) to the local api worker. Protocol logic comes from `@paranoiac/key-provider`; `webui/src/lib` only holds the vault, passkey (PRF), IndexedDB and push glue.

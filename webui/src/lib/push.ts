@@ -1,5 +1,5 @@
+import { b64urlDecode } from "@paranoiac/key-provider";
 import type { PushSubscription } from "@paranoiac/shared";
-import { b64urlDecode } from "./crypto";
 
 /**
  * WebPush subscription (device-only; not headless-testable). Registers the

@@ -15,11 +15,21 @@ export default defineConfig({
     dedupe: ["preact", "preact/compat"],
   },
   server: {
-    // Allow ?raw-importing the canonical cli/paranoiac template (repo root).
+    // Workspace packages (shared, key-provider) are consumed as TS source from the repo root.
     fs: { allow: [".."] },
     // Proxy the relay endpoints to the local Worker (wrangler dev on :8787).
     proxy: Object.fromEntries(
-      ["/wi", "/request", "/pending", "/outcome", "/response", "/audit", "/push"].map((p) => [p, "http://localhost:8787"]),
+      [
+        "/provider",
+        "/enroll",
+        "/consumer",
+        "/request",
+        "/pending",
+        "/outcome",
+        "/response",
+        "/audit",
+        "/push",
+      ].map((p) => [p, "http://localhost:8787"]),
     ),
   },
   test: {

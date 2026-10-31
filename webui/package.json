@@ -12,6 +12,7 @@
     "test:e2e": "vitest run -c vitest.e2e.config.ts"
   },
   "dependencies": {
+    "@paranoiac/key-provider": "workspace:*",
     "@paranoiac/shared": "workspace:*",
     "preact": "catalog:",
     "primeicons": "catalog:",

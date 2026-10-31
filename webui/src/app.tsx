@@ -1,19 +1,19 @@
+import { ProviderRelay } from "@paranoiac/key-provider";
 import { useEffect, useState } from "preact/hooks";
 import { Button } from "primereact/button";
 import { Card } from "primereact/card";
 import { Message } from "primereact/message";
 import { TabPanel, TabView } from "primereact/tabview";
-import { RelayClient } from "./lib/relay";
 import { type Session, unlock } from "./lib/session";
 import { hasVault } from "./lib/store";
 import { errMsg } from "./lib/ui";
-import { Approvals } from "./views/Approvals";
 import { Audit } from "./views/Audit";
+import { Consumers } from "./views/Consumers";
 import { Enroll } from "./views/Enroll";
-import { Workloads } from "./views/Workloads";
+import { Inbox } from "./views/Inbox";
 
 // Same-origin relay; in dev, vite proxies the relay paths to the Worker.
-const relay = new RelayClient("");
+const RELAY_BASE = "";
 
 type Phase = "loading" | "enroll" | "locked" | "ready";
 
@@ -75,18 +75,19 @@ export function App() {
   }
 
   if (!session) return <Card title="paranoiac">No session.</Card>;
+  const relay = new ProviderRelay(RELAY_BASE, session.vault.pullToken);
 
   return (
     <Card title="paranoiac">
       <TabView>
-        <TabPanel header="Approvals">
-          <Approvals session={session} relay={relay} />
+        <TabPanel header="Inbox">
+          <Inbox session={session} relay={relay} onChange={onVaultChange} />
         </TabPanel>
-        <TabPanel header="Workloads">
-          <Workloads session={session} relay={relay} onChange={onVaultChange} />
+        <TabPanel header="Consumers">
+          <Consumers session={session} relay={relay} onChange={onVaultChange} />
         </TabPanel>
         <TabPanel header="Audit">
-          <Audit session={session} relay={relay} />
+          <Audit relay={relay} />
         </TabPanel>
       </TabView>
     </Card>

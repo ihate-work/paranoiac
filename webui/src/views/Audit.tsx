@@ -1,3 +1,4 @@
+import type { ProviderRelay } from "@paranoiac/key-provider";
 import type { AuditEntry } from "@paranoiac/shared";
 import { useEffect, useState } from "preact/hooks";
 import { Button } from "primereact/button";
@@ -5,8 +6,6 @@ import { Column } from "primereact/column";
 import { DataTable } from "primereact/datatable";
 import { Message } from "primereact/message";
 import { Tag } from "primereact/tag";
-import type { RelayClient } from "../lib/relay";
-import type { Session } from "../lib/session";
 import { errMsg } from "../lib/ui";
 
 const SEVERITY: Record<string, "success" | "danger" | "warning"> = {
@@ -15,8 +14,8 @@ const SEVERITY: Record<string, "success" | "danger" | "warning"> = {
   error: "danger",
 };
 
-/** Audit log across all workloads (metadata only — never a token value). */
-export function Audit({ session, relay }: { session: Session; relay: RelayClient }) {
+/** Audit log across all consumers (metadata only — never a token value). */
+export function Audit({ relay }: { relay: ProviderRelay }) {
   const [rows, setRows] = useState<AuditEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -25,13 +24,7 @@ export function Audit({ session, relay }: { session: Session; relay: RelayClient
     setBusy(true);
     setError(undefined);
     try {
-      const all: AuditEntry[] = [];
-      for (const wi of session.vault.wis) {
-        if (!wi.pullToken) continue;
-        all.push(...await relay.audit(wi.wiId, wi.pullToken, 50).catch(() => [] as AuditEntry[]));
-      }
-      all.sort((a, b) => b.id - a.id);
-      setRows(all);
+      setRows((await relay.audit(50)).sort((a, b) => b.id - a.id));
     } catch (e) {
       setError(errMsg(e));
     } finally {
@@ -54,7 +47,7 @@ export function Audit({ session, relay }: { session: Session; relay: RelayClient
       {error && <Message severity="error" text={error} />}
       <DataTable value={rows} emptyMessage="No audit entries." paginator rows={10}>
         <Column field="createdAt" header="When" />
-        <Column field="label" header="Workload" />
+        <Column field="label" header="Consumer" />
         <Column header="Scope" body={scopeCell} />
         <Column
           header="Outcome"

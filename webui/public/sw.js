@@ -4,7 +4,7 @@
 self.addEventListener("push", (event) => {
   event.waitUntil(
     self.registration.showNotification("paranoiac", {
-      body: "A workload is requesting a token — tap to review.",
+      body: "A consumer is requesting a token — tap to review.",
       tag: "paranoiac-request",
       requireInteraction: true,
     }),

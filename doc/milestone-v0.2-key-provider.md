@@ -44,7 +44,7 @@ belongs with the `cmiw` rename.
 - `key-consumer/cmiw` — gains `enroll` and `git-credential`; the baked-in
   `__WI_ID__/__PSK__/__WORKER_URL__` template placeholders go away in favour of
   an enrolled identity file.
-- `webui/` — **deliberately left broken** (see [Backlog](#backlog)).
+- `webui/` — left broken in the spike, ported afterwards (v0.2.2, see [Backlog](#backlog)).
 
 ## Decisions
 
@@ -233,11 +233,12 @@ machine you don't fully trust.
 
 ## Backlog
 
-- **Port the webui onto the new protocol** and onto `@paranoiac/key-provider`
-  core (delete the duplicated crypto/flow in `webui/src/lib`; add an
-  incoming-enrollment view; provider registration with a push sub). Until then
-  `webui` is **excluded from the root `typecheck` / `test` scripts** and cannot
-  talk to the new W. Add it back when ported.
+- ~~Port the webui onto the new protocol and `@paranoiac/key-provider` core~~ — done in
+  v0.2.2: duplicated crypto/flow deleted (`webui/src/lib/crypto.ts` is vault-only),
+  Inbox (enrollments + requests), Consumers, Audit, provider registration with an
+  optional push sub. **Not verified in a real browser** (passkey PRF can't be driven
+  headless); covered by typecheck, `vite build` and unit tests only.
+- webui follow-ups: no policy/auto mode there; the e2e only smoke-tests the shell.
 - ~~Rename `cli/` → `key-consumer/`, script → `cmiw`, wire `wiId` → `consumerId`~~ — done in v0.2.1.
 - Passphrase/keychain `KeyStore`; ML/heuristic semi-auto; more providers.
 - Long-lived `DELETE /installation/token` on revoke.

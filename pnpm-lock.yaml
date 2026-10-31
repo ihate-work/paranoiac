@@ -164,6 +164,9 @@ importers:
 
   webui:
     dependencies:
+      '@paranoiac/key-provider':
+        specifier: workspace:*
+        version: link:../key-provider
       '@paranoiac/shared':
         specifier: workspace:*
         version: link:../shared
