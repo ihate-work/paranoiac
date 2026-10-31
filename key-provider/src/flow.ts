@@ -76,12 +76,15 @@ export async function verifyPending(
 export async function approve(
   req: VerifiedRequest,
   providers: ProviderRegistry,
+  /** Told about every token minted, so a front-end can revoke it later. */
+  onIssued?: (t: { token: string; expiresAt: string }) => void,
 ): Promise<RequestOutcome> {
   const { body, consumer } = req;
   try {
     const provider = providers[body.scope.provider];
     if (!provider) throw new Error(`provider not configured: ${body.scope.provider}`);
     const { token, expiresAt } = await provider.mint(body.scope);
+    onIssued?.({ token, expiresAt });
     const keys = await deriveConsumerKeys(consumer.psk);
     const response = await sealResponse(
       keys,

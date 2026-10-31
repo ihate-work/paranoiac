@@ -20,6 +20,7 @@ import {
   providers,
   responses,
 } from "./db/schema";
+import { guard, MAX_PENDING_PER_CONSUMER } from "./limits";
 import { sendTickle } from "./push";
 
 /**
@@ -92,7 +93,7 @@ async function ownedWi(db: ReturnType<typeof drizzle>, consumerId: string, provi
 
 /* ------------------------- provider registration ------------------------- */
 
-app.post("/provider/register", async (c) => {
+app.post("/provider/register", guard("/provider/register"), async (c) => {
   const parsed = providerRegistrationSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
     return c.json({ error: "Invalid registration", issues: parsed.error.issues }, 400);
@@ -130,7 +131,7 @@ app.get("/provider/:id", async (c) => {
 
 /* ------------------------------ enrollment ------------------------------ */
 
-app.post("/enroll", async (c) => {
+app.post("/enroll", guard("/enroll"), async (c) => {
   const parsed = enrollmentRequestSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
     return c.json({ error: "Invalid enrollment", issues: parsed.error.issues }, 400);
@@ -256,7 +257,7 @@ app.post("/consumer/revoke", async (c) => {
 
 /* ------------------------------- WI submit ------------------------------- */
 
-app.post("/request", async (c) => {
+app.post("/request", guard("/request"), async (c) => {
   const parsed = signedTokenRequestSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
     return c.json({ error: "Invalid request", issues: parsed.error.issues }, 400);
@@ -285,6 +286,15 @@ app.post("/request", async (c) => {
     0
   ];
   if (!reg || reg.revokedAt) return c.json({ error: "Unknown or revoked workload identity" }, 404);
+
+  await db.delete(pendingRequests).where(lt(pendingRequests.receivedAt, t - FRESHNESS_WINDOW_S));
+  // A consumer that never gets answered mustn't be able to fill the provider's inbox.
+  const queued = await db.select({ id: pendingRequests.requestId }).from(pendingRequests).where(
+    eq(pendingRequests.consumerId, body.consumerId),
+  ).limit(MAX_PENDING_PER_CONSUMER);
+  if (queued.length >= MAX_PENDING_PER_CONSUMER) {
+    return c.json({ error: "Too many pending requests for this consumer" }, 429);
+  }
 
   const observedIp = c.req.header("cf-connecting-ip") ?? undefined;
   // Store the verbatim payload+mac so the provider can re-verify the MAC over the same bytes.

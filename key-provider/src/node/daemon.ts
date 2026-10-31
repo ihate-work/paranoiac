@@ -1,12 +1,14 @@
-import type { PendingEnrollment, PendingRequest } from "@paranoiac/shared";
+import type { GithubPermissions, PendingEnrollment, PendingRequest } from "@paranoiac/shared";
 import {
   approve,
   approveEnrollment,
   type ConsumerRecord,
+  DEFAULT_GITHUB_PERMISSIONS,
   deny,
   evaluate,
   type FetchLike,
   fingerprint,
+  permissionsWithin,
   type PolicyDecision,
   type ProviderRelayPort,
   RelayError,
@@ -43,6 +45,33 @@ export interface EnrollItem {
 
 export type Item = RequestItem | EnrollItem;
 
+/** A human's "approve this, and keep approving the same thing for a while". In memory only: a restart forgets it. */
+export interface Grant {
+  id: number;
+  consumerId: string;
+  label: string;
+  provider: string;
+  /** `owner/repo`, lower-cased. */
+  repo: string;
+  permissions: Record<string, string>;
+  /** ms since epoch. */
+  expiresAt: number;
+}
+
+/** Longest grant a human can give. */
+export const MAX_GRANT_MS = 24 * 3600_000;
+
+/** `90s`, `30m`, `2h` (bare numbers are minutes). Throws on anything else or > 24h. */
+export function parseDuration(s: string): number {
+  const m = /^(\d+)([smh]?)$/.exec(s.trim());
+  if (!m) throw new Error(`bad duration "${s}" (examples: 30m, 2h, 90s)`);
+  const ms = Number(m[1])
+    * { s: 1000, m: 60_000, h: 3600_000, "": 60_000 }[m[2] as "s" | "m" | "h" | ""];
+  if (ms <= 0) throw new Error("duration must be positive");
+  if (ms > MAX_GRANT_MS) throw new Error("grants are capped at 24h");
+  return ms;
+}
+
 export interface DaemonDeps {
   state: StateStore;
   relay: ProviderRelayPort;
@@ -76,6 +105,8 @@ export class Daemon {
   private seen = new Set<string>();
   private busy = new Set<number>();
   private counter = 0;
+  private grants: Grant[] = [];
+  private grantCounter = 0;
   private state: State;
   private lastConfigError?: string;
   private warned = new Set<string>();
@@ -205,7 +236,7 @@ export class Daemon {
     if (this.mode === "auto" && advice.action !== "ask") {
       const who = `"${v.request.consumer.label}" ${description}`;
       if (advice.action === "allow") {
-        const outcome = await approve(v.request, providers);
+        const outcome = await approve(v.request, providers, this.recorder(v.request));
         await this.d.relay.postOutcome(outcome);
         this.log(
           `auto: ${outcome.status}${
@@ -216,6 +247,21 @@ export class Daemon {
         await this.d.relay.postOutcome(deny(v.request));
         this.log(`auto: denied ${who} [${advice.reason}]`);
       }
+      return;
+    }
+
+    // A live grant (the human said "keep approving this") settles it, unless an
+    // explicit policy `deny` rule covers it or the config is currently broken.
+    const explicitDeny = advice.action === "deny" && advice.rule !== undefined;
+    const grant = error || explicitDeny ? undefined : this.matchingGrant(v.request);
+    if (grant) {
+      const outcome = await approve(v.request, providers, this.recorder(v.request));
+      await this.d.relay.postOutcome(outcome);
+      this.log(
+        `grant #${grant.id}: ${outcome.status}${
+          outcome.status === "error" ? ` (${outcome.detail})` : ""
+        } "${v.request.consumer.label}" ${description} (${this.remaining(grant)} left)`,
+      );
       return;
     }
 
@@ -234,6 +280,68 @@ export class Daemon {
     this.d.notify?.(item);
   }
 
+  /* -------------------------------- grants -------------------------------- */
+
+  private pruneGrants() {
+    const now = Date.now();
+    this.grants = this.grants.filter((g) => g.expiresAt > now);
+  }
+
+  private remaining(g: Grant): string {
+    const s = Math.max(0, Math.round((g.expiresAt - Date.now()) / 1000));
+    return s >= 3600
+      ? `${Math.round(s / 360) / 10}h`
+      : s >= 60
+      ? `${Math.round(s / 60)}m`
+      : `${s}s`;
+  }
+
+  private matchingGrant(r: VerifiedRequest): Grant | undefined {
+    this.pruneGrants();
+    const scope = r.body.scope;
+    if (scope.provider !== "github-app") return undefined;
+    const repo = `${scope.owner}/${scope.repo}`.toLowerCase();
+    const wanted = (scope.permissions ?? DEFAULT_GITHUB_PERMISSIONS) as GithubPermissions;
+    return this.grants.find((g) =>
+      g.consumerId === r.consumer.consumerId && g.provider === scope.provider && g.repo === repo
+      && permissionsWithin(wanted, g.permissions as GithubPermissions)
+    );
+  }
+
+  /** Live grants, for `grants`. */
+  listGrants(): readonly (Grant & { left: string })[] {
+    this.pruneGrants();
+    return this.grants.map((g) => ({ ...g, left: this.remaining(g) }));
+  }
+
+  revokeGrant(id: number): string {
+    const g = this.grants.find((x) => x.id === id);
+    if (!g) throw new Error(`no live grant #${id}`);
+    this.grants = this.grants.filter((x) => x !== g);
+    return `grant #${id} revoked (${g.label} → ${g.repo})`;
+  }
+
+  /* ------------------------- issued-token ledger -------------------------- */
+
+  /** Callback for `approve()`: remember the token so revoking the consumer can kill it. */
+  private recorder(req: VerifiedRequest) {
+    return (t: { token: string; expiresAt: string }) => {
+      const now = Date.now();
+      const live = this.state.issued.filter((i) => Date.parse(i.expiresAt) > now);
+      const next: State = {
+        ...this.state,
+        issued: [...live, {
+          consumerId: req.consumer.consumerId,
+          provider: req.body.scope.provider,
+          token: t.token,
+          expiresAt: t.expiresAt,
+        }],
+      };
+      this.d.state.save(next);
+      this.state = next;
+    };
+  }
+
   /* ------------------------------- actions -------------------------------- */
 
   private claim(n: number): Item {
@@ -244,20 +352,51 @@ export class Daemon {
     return item;
   }
 
-  async approve(n: number): Promise<string> {
+  /**
+   * Approve item `n`. With `forMs`, also remember it as a grant: later requests from the
+   * same consumer for the same repo, asking no more than this one did, are approved
+   * automatically until it runs out (requests only; enrollments always need a fresh look).
+   */
+  async approve(n: number, forMs?: number): Promise<string> {
     const item = this.claim(n);
     try {
+      if (forMs !== undefined && item.kind !== "request") {
+        throw new Error(
+          "only token requests can be approved for a period; enrollments are always one-off",
+        );
+      }
+      if (
+        forMs !== undefined && item.kind === "request"
+        && item.request.body.scope.provider !== "github-app"
+      ) {
+        throw new Error(`grants are not supported for ${item.request.body.scope.provider}`);
+      }
       if (item.kind === "request") {
         const { config } = this.loadConfig();
         const providers = buildProviders(config, this.d.config, {
           fetch: this.d.fetch,
           warn: (m) => this.warnOnce(m),
         });
-        const outcome = await approve(item.request, providers);
+        const outcome = await approve(item.request, providers, this.recorder(item.request));
         await this.d.relay.postOutcome(outcome);
         this.items.delete(n);
+        let granted = "";
+        const scope = item.request.body.scope;
+        if (forMs !== undefined && outcome.status === "issued" && scope.provider === "github-app") {
+          const g: Grant = {
+            id: ++this.grantCounter,
+            consumerId: item.request.consumer.consumerId,
+            label: item.request.consumer.label,
+            provider: scope.provider,
+            repo: `${scope.owner}/${scope.repo}`.toLowerCase(),
+            permissions: { ...(scope.permissions ?? DEFAULT_GITHUB_PERMISSIONS) },
+            expiresAt: Date.now() + forMs,
+          };
+          this.grants.push(g);
+          granted = `; grant #${g.id}: matching requests auto-approved for ${this.remaining(g)}`;
+        }
         return outcome.status === "issued"
-          ? `#${n} approved: token issued to "${item.request.consumer.label}"`
+          ? `#${n} approved: token issued to "${item.request.consumer.label}"${granted}`
           : `#${n} approved but mint failed: ${
             outcome.status === "error" ? outcome.detail : outcome.status
           }`;
@@ -339,18 +478,52 @@ export class Daemon {
       // 404 = the relay never had it / already revoked; the local removal is what matters.
       if (!(err instanceof Error) || !/\(404\)/.test(err.message)) throw err;
     }
+    // Kill the consumer's still-live tokens at the provider (GitHub), best effort.
+    const now = Date.now();
+    const mine = this.state.issued.filter((i) =>
+      i.consumerId === consumer.consumerId && Date.parse(i.expiresAt) > now
+    );
+    const { config } = this.loadConfig();
+    const providers = buildProviders(config, this.d.config, {
+      fetch: this.d.fetch,
+      warn: (m) => this.warnOnce(m),
+    });
+    let killed = 0;
+    const failed: string[] = [];
+    for (const t of mine) {
+      const provider = providers[t.provider as keyof typeof providers];
+      if (!provider?.revoke) {
+        failed.push(`${t.provider}: cannot revoke tokens`);
+        continue;
+      }
+      try {
+        await provider.revoke(t.token);
+        killed++;
+      } catch (err) {
+        failed.push(err instanceof Error ? err.message : String(err));
+      }
+    }
     const next: State = {
       ...this.state,
       consumers: this.state.consumers.filter((w) => w.consumerId !== consumer.consumerId),
+      // Drop this consumer's tokens either way (a failed revoke is reported below; there is no retry).
+      issued: this.state.issued.filter((i) =>
+        i.consumerId !== consumer.consumerId && Date.parse(i.expiresAt) > now
+      ),
     };
     this.d.state.save(next);
     this.state = next;
+    this.grants = this.grants.filter((g) => g.consumerId !== consumer.consumerId);
     for (const [n, item] of this.items) {
       if (item.kind === "request" && item.request.consumer.consumerId === consumer.consumerId) {
         this.items.delete(n);
       }
     }
-    return `revoked "${consumer.label}" (${consumer.consumerId}); tokens already issued live until they expire`;
+    const tokens = mine.length === 0
+      ? "no live tokens to revoke"
+      : `revoked ${killed}/${mine.length} live token(s) at the provider`
+        + (failed.length ? ` (${failed.join("; ")}; any left live until they expire)` : "");
+    return `revoked "${consumer.label}" (${consumer.consumerId}); ${tokens}`;
   }
 
   audit(limit = 10) {

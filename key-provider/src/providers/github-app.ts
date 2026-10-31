@@ -70,6 +70,21 @@ export async function mintInstallationToken(p: MintParams): Promise<MintedKey> {
 export function createGithubAppProvider(o: GithubAppOptions): KeyProvider {
   return {
     id: "github-app",
+    /** `DELETE /installation/token`: authenticated by the token being deleted. */
+    async revoke(token: string) {
+      const f = o.fetch ?? (globalThis.fetch as FetchLike);
+      const res = await f(`${o.apiBase ?? "https://api.github.com"}/installation/token`, {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "user-agent": "paranoiac",
+        },
+      });
+      // 401 = already expired or revoked: that is the state we wanted.
+      if (!res.ok && res.status !== 401) throw new Error(`token revoke failed (${res.status})`);
+    },
     describe(scope: Scope) {
       if (scope.provider !== "github-app") return `unsupported scope ${scope.provider}`;
       const perms = scope.permissions ?? DEFAULT_GITHUB_PERMISSIONS;

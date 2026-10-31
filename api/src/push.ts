@@ -34,7 +34,13 @@ async function vapidJwt(audience: string, env: Env): Promise<string> {
   const header = base64url(enc(JSON.stringify({ typ: "JWT", alg: "ES256" })));
   const now = Math.floor(Date.now() / 1000);
   const payload = base64url(
-    enc(JSON.stringify({ aud: audience, exp: now + 12 * 3600, sub: env.VAPID_SUBJECT ?? "mailto:admin@paranoiac" })),
+    enc(
+      JSON.stringify({
+        aud: audience,
+        exp: now + 12 * 3600,
+        sub: env.VAPID_SUBJECT ?? "mailto:admin@paranoiac",
+      }),
+    ),
   );
   const signingInput = `${header}.${payload}`;
 

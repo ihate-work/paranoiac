@@ -217,6 +217,24 @@ latency = interval); SSE (awkward on Workers/D1).
     `git-credential`. This is the cross-language crypto check that matters.
 - Real GitHub is out of automated scope; run the daemon by hand with your App.
 
+### 9. After the spike: revocation, abuse limits, time-boxed approvals
+
+- **Revoking a consumer kills its live tokens.** Each minted token is kept in the
+  state file (0600, with the PSKs; pruned at expiry) so `consumer revoke` can call
+  `DELETE /installation/token` for every one still live. Failure is reported, not
+  fatal: the token then lives until it expires (≤ 1h), and the message says so.
+- **Relay abuse limits** on the three open endpoints (`/provider/register` 10/min,
+  `/enroll` 20/min, `/request` 60/min per client, a D1 fixed-window counter keyed by
+  `cf-connecting-ip` — empty outside Cloudflare, so local dev shares one bucket), a 16 KB
+  body cap, and at most 10 queued requests per consumer. `RATE_LIMIT_OFF=1` disables the
+  counter (tests).
+- **Time-boxed approvals (REPL).** `approve <n> for 30m` (or `a <n> 2h`, max 24h) approves
+  the request _and_ grants "this consumer, this repo, no more permissions than this" for
+  the period; matching requests are then minted without a prompt and logged
+  (`grant #1: issued …`). `grants` lists, `grants revoke <g>` ends one. Grants are in memory
+  only (a restart forgets them), die with their consumer, never override an explicit policy
+  `deny` rule, and are ignored while the config is invalid. Enrollments cannot be granted.
+
 ## Security posture
 
 | Property                              | v0.1 (device)           | v0.2 headless                            |
@@ -242,4 +260,3 @@ machine you don't fully trust.
 - webui follow-ups: no policy/auto mode there; the e2e only smoke-tests the shell.
 - ~~Rename `cli/` → `key-consumer/`, script → `cmiw`, wire `wiId` → `consumerId`~~ — done in v0.2.1.
 - Passphrase/keychain `KeyStore`; ML/heuristic semi-auto; more providers.
-- Long-lived `DELETE /installation/token` on revoke.

@@ -19,7 +19,7 @@ import {
   type ProviderRelayPort,
   RelayError,
 } from "../src";
-import { ConfigSource, Daemon, type Mode, StateStore } from "../src/node";
+import { ConfigSource, Daemon, type Mode, parseDuration, StateStore } from "../src/node";
 import { fakeGithub, genRsa, signedRequest } from "./helpers";
 
 class FakeRelay implements ProviderRelayPort {
@@ -93,6 +93,7 @@ async function makeDaemon(mode: Mode = "manual", reregister?: () => Promise<void
     publicKey: id.publicKey,
     privateKey: id.privateKey,
     consumers: [],
+    issued: [],
   });
   const source = new ConfigSource(cfgPath());
   source.load(); // the CLI validates the config at startup, which also seeds "last good"
@@ -425,6 +426,66 @@ test("revoke removes the consumer locally and at the relay; its queued requests 
   await expect(daemon.revokeConsumer("nope")).rejects.toThrow(/no consumer/);
 });
 
+test("revoke kills the consumer's live tokens at GitHub, and only theirs", async () => {
+  const { daemon, store, id } = await makeDaemon("manual");
+  const a = await enroll(daemon, id, "devbox");
+  const b = await enroll(daemon, id, "other");
+  await queue(a, { provider: "github-app", owner: "acme", repo: "widgets" });
+  await queue(b, { provider: "github-app", owner: "acme", repo: "gadgets" });
+  await daemon.poll();
+  for (const n of [...daemon.items.keys()].filter((k) => daemon.items.get(k)!.kind === "request")) {
+    await daemon.approve(n);
+  }
+  expect(store.load()!.issued.map((i) => i.token).sort()).toEqual([
+    "ghs_fake_gadgets_contents",
+    "ghs_fake_widgets_contents",
+  ]);
+
+  const msg = await daemon.revokeConsumer("devbox");
+  expect(msg).toMatch(/revoked 1\/1 live token\(s\) at the provider/);
+  expect(gh.revoked).toEqual(["ghs_fake_widgets_contents"]);
+  expect(store.load()!.issued.map((i) => i.token)).toEqual(["ghs_fake_gadgets_contents"]);
+});
+
+test("revoke still removes the consumer when GitHub refuses, and says the token lives on", async () => {
+  const { daemon, store, id } = await makeDaemon("manual");
+  const a = await enroll(daemon, id, "devbox");
+  await queue(a);
+  await daemon.poll();
+  await daemon.approve(2);
+  gh.fail.revoke = 500;
+  const msg = await daemon.revokeConsumer("devbox");
+  expect(msg).toMatch(
+    /revoked 0\/1 live token\(s\).*token revoke failed \(500\).*left live until they expire/,
+  );
+  expect(store.load()!.consumers).toEqual([]);
+  expect(store.load()!.issued).toEqual([]);
+});
+
+test("expired tokens are pruned from the ledger and never sent to GitHub", async () => {
+  const { daemon, store, id } = await makeDaemon("manual");
+  const a = await enroll(daemon, id, "devbox");
+  const s = store.load()!;
+  store.save({
+    ...s,
+    issued: [{
+      consumerId: a.consumerId,
+      provider: "github-app",
+      token: "ghs_old",
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+    }],
+  });
+  const fresh = new Daemon({
+    state: store,
+    relay,
+    config: new ConfigSource(cfgPath()),
+    fetch: gh.fetch,
+    log: () => {},
+  });
+  expect(await fresh.revokeConsumer("devbox")).toMatch(/no live tokens to revoke/);
+  expect(gh.revoked).toEqual([]);
+});
+
 test("revoking an ambiguous label demands a consumerId", async () => {
   const { daemon, id } = await makeDaemon();
   const a = await enroll(daemon, id, "same");
@@ -492,4 +553,133 @@ test("run(): a 401 re-registers instead of retrying forever", async () => {
   ac.abort();
   await loop;
   expect(reregistered).toBe(1);
+});
+
+/* -------------------------------- grants -------------------------------- */
+
+const widgets = { provider: "github-app", owner: "acme", repo: "widgets" } as const;
+const outcomesFor = (c: { consumerId: string }) =>
+  relay.outcomes.filter((o) => o.consumerId === c.consumerId);
+
+test("parseDuration: s/m/h, bare numbers are minutes, junk and >24h are refused", () => {
+  expect(parseDuration("90s")).toBe(90_000);
+  expect(parseDuration("30m")).toBe(1_800_000);
+  expect(parseDuration("2h")).toBe(7_200_000);
+  expect(parseDuration("5")).toBe(300_000);
+  expect(parseDuration("24h")).toBe(86_400_000);
+  for (const bad of ["", "h", "1d", "-5m", "0m", "1.5h", "25h"]) {
+    expect(() => parseDuration(bad), bad).toThrow();
+  }
+});
+
+test("approve <n> for a period: matching requests are then approved without a human, and logged", async () => {
+  const { daemon, id } = await makeDaemon("manual");
+  const c = await enroll(daemon, id);
+  await queue(c, widgets);
+  await daemon.poll();
+  const msg = await daemon.approve(2, parseDuration("30m"));
+  expect(msg).toMatch(/token issued.*grant #1: matching requests auto-approved for 30m/);
+
+  await queue(c, widgets); // same consumer, repo, permissions
+  await daemon.poll();
+  expect([...daemon.items.values()].filter((i) => i.kind === "request")).toEqual([]);
+  expect(outcomesFor(c).map((o) => o.status)).toEqual(["issued", "issued"]);
+  expect(logs.some((l) => /^grant #1: issued "devbox" github-app acme\/widgets/.test(l))).toBe(
+    true,
+  );
+  expect(daemon.listGrants()).toHaveLength(1);
+});
+
+test("a grant is narrow: other repos, more permissions, and other consumers still wait for a human", async () => {
+  const { daemon, id } = await makeDaemon("manual");
+  const c = await enroll(daemon, id, "devbox");
+  const other = await enroll(daemon, id, "other");
+  await queue(c, widgets);
+  await daemon.poll();
+  await daemon.approve(3, parseDuration("30m")); // granted: acme/widgets, contents=read (the default)
+
+  await queue(c, { ...widgets, repo: "gadgets" }); // other repo
+  await queue(c, { ...widgets, permissions: { contents: "write" } }); // more than was approved
+  await queue(other, widgets); // other consumer
+  await daemon.poll();
+  const waiting = [...daemon.items.values()].filter((i) => i.kind === "request");
+  expect(waiting).toHaveLength(3);
+
+  await queue(c, { ...widgets, repo: "WIDGETS" }); // case-insensitive repo, same permissions
+  await daemon.poll();
+  expect(outcomesFor(c)).toHaveLength(2); // initial approval + the case-insensitive match
+});
+
+test("a write grant covers read requests for the same repo, not the other way around", async () => {
+  const { daemon, id } = await makeDaemon("manual");
+  const c = await enroll(daemon, id);
+  await queue(c, { ...widgets, permissions: { contents: "write" } });
+  await daemon.poll();
+  await daemon.approve(2, parseDuration("10m"));
+  await queue(c, widgets); // read
+  await daemon.poll();
+  expect(outcomesFor(c)).toHaveLength(2);
+});
+
+test("grants expire, can be revoked, and die with their consumer", async () => {
+  const { daemon, id } = await makeDaemon("manual");
+  const c = await enroll(daemon, id);
+  await queue(c, widgets);
+  await daemon.poll();
+  await daemon.approve(2, 60); // 60 ms
+  await new Promise((r) => setTimeout(r, 120));
+  expect(daemon.listGrants()).toEqual([]);
+  await queue(c, widgets);
+  await daemon.poll();
+  expect([...daemon.items.values()].filter((i) => i.kind === "request")).toHaveLength(1); // waits again
+
+  const n = [...daemon.items.keys()].at(-1)!;
+  await daemon.approve(n, parseDuration("30m"));
+  expect(daemon.revokeGrant(daemon.listGrants()[0]!.id)).toMatch(/revoked/);
+  expect(() => daemon.revokeGrant(99)).toThrow(/no live grant/);
+
+  await queue(c, widgets);
+  await daemon.poll();
+  const k = [...daemon.items.keys()].at(-1)!;
+  await daemon.approve(k, parseDuration("30m"));
+  expect(daemon.listGrants()).toHaveLength(1);
+  await daemon.revokeConsumer("devbox");
+  expect(daemon.listGrants()).toEqual([]);
+});
+
+test("an explicit policy deny rule beats a grant; a broken config ignores grants (fail closed)", async () => {
+  const { daemon, id } = await makeDaemon("manual");
+  const c = await enroll(daemon, id);
+  await queue(c, widgets);
+  await daemon.poll();
+  await daemon.approve(2, parseDuration("30m"));
+
+  setConfig(`    - label: devbox
+      provider: github-app
+      repos: ["acme/widgets"]
+      action: deny
+`);
+  await queue(c, widgets);
+  await daemon.poll();
+  expect([...daemon.items.values()].filter((i) => i.kind === "request")).toHaveLength(1);
+
+  writeFileSync(cfgPath(), "relay: [oops");
+  await queue(c, widgets);
+  await daemon.poll();
+  expect([...daemon.items.values()].filter((i) => i.kind === "request")).toHaveLength(2);
+  expect(outcomesFor(c)).toHaveLength(1); // only the original approval
+});
+
+test("enrollments can't be approved for a period", async () => {
+  const { daemon, id: _id } = await makeDaemon("manual");
+  const consumer = await generateX25519();
+  relay.enrollments.push({
+    enrollId: crypto.randomUUID(),
+    label: "x",
+    publicKey: consumer.publicKey,
+    receivedAt: Math.floor(Date.now() / 1000),
+  });
+  await daemon.poll();
+  await expect(daemon.approve(1, 60_000)).rejects.toThrow(/enrollments are always one-off/);
+  expect(daemon.items.size).toBe(1); // still there, not consumed
 });

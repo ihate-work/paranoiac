@@ -90,3 +90,12 @@ export type PendingRequestRow = typeof pendingRequests.$inferSelect;
 export type ResponseRow = typeof responses.$inferSelect;
 export type AuditLog = typeof auditLog.$inferSelect;
 export type NewAuditLog = typeof auditLog.$inferInsert;
+
+/** Fixed-window request counters for the open endpoints (see src/limits.ts). */
+export const rateLimits = sqliteTable("rate_limits", {
+  /** `<route>:<client ip>`; the ip is empty outside Cloudflare, so local dev shares one bucket. */
+  key: text("key").primaryKey(),
+  /** Start of the current window, unix seconds. */
+  windowStart: integer("window_start").notNull(),
+  count: integer("count").notNull(),
+});

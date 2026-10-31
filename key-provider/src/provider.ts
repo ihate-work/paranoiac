@@ -20,6 +20,8 @@ export interface KeyProvider {
   /** One-line human description of a scope, for the approval UI / REPL. */
   describe(scope: Scope): string;
   mint(scope: Scope): Promise<MintedKey>;
+  /** Invalidate a token this provider minted, if the backend supports it (GitHub does). */
+  revoke?(token: string): Promise<void>;
 }
 
 /** The providers a daemon has configured, by id. */

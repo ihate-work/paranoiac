@@ -27,6 +27,10 @@ export function fakeGithub(
   installations: Record<string, number>,
 ) {
   const calls: GithubCall[] = [];
+  /** Tokens revoked via `DELETE /installation/token`. */
+  const revoked: string[] = [];
+  /** Force an HTTP status from one endpoint, to test error paths. Mutate between requests. */
+  const fail: { install?: number; mint?: number; revoke?: number } = {};
   const handler = async (input: string, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(input);
     const method = init.method ?? "GET";
@@ -40,6 +44,12 @@ export function fakeGithub(
 
     const auth = new Headers(init.headers).get("authorization") ?? "";
     const jwt = auth.replace(/^Bearer /, "");
+    // Revocation is authenticated by the installation token itself, not an app-JWT.
+    if (method === "DELETE" && url.pathname === "/installation/token") {
+      if (fail.revoke) return j(fail.revoke, { message: "forced failure" });
+      revoked.push(jwt);
+      return new Response(null, { status: 204 });
+    }
     const [h, p, s] = jwt.split(".");
     if (!h || !p || !s) return j(401, { message: "no jwt" });
     const ok = createVerify("RSA-SHA256")
@@ -54,11 +64,13 @@ export function fakeGithub(
 
     const inst = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/installation$/);
     if (inst) {
+      if (fail.install) return j(fail.install, { message: "forced failure" });
       const id = installations[`${inst[1]}/${inst[2]}`];
       return id ? j(200, { id }) : j(404, { message: "Not Found" });
     }
     const tok = url.pathname.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
     if (tok && method === "POST") {
+      if (fail.mint) return j(fail.mint, { message: "forced failure" });
       const repo = body?.repositories?.[0] ?? "none";
       return j(201, {
         token: `ghs_fake_${repo}_${Object.keys(body?.permissions ?? {}).join("+")}`,
@@ -68,7 +80,7 @@ export function fakeGithub(
     }
     return j(404, { message: "Not Found" });
   };
-  return { fetch: handler, calls };
+  return { fetch: handler, calls, revoked, fail };
 }
 
 export async function makeConsumer(label = "devbox"): Promise<ConsumerRecord> {

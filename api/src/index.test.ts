@@ -3,7 +3,12 @@ import app from "./index";
 
 // These tests exercise the validation/routing layer that runs *before* any D1
 // access, so a stub env is enough. DB-backed flows are covered by relay.integration.test.ts.
-const env = { DB: {}, VAPID_PUBLIC_KEY: "", VAPID_PRIVATE_KEY: "" } as unknown as Env;
+const env = {
+  DB: {},
+  VAPID_PUBLIC_KEY: "",
+  VAPID_PRIVATE_KEY: "",
+  RATE_LIMIT_OFF: "1",
+} as unknown as Env;
 
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   app.request(

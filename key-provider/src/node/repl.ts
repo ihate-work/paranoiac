@@ -1,11 +1,14 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import type { Daemon, Item, Mode } from "./daemon";
+import { type Daemon, type Item, type Mode, parseDuration } from "./daemon";
 
 const HELP = `commands:
   ls                     pending requests and enrollments
   show <n>               details of one item
   approve <n> | a <n>    approve (enrollment: only after comparing the fingerprint!)
+  approve <n> for 30m    approve a request and keep approving the same consumer/repo
+                         (no more permissions) for 30m / 2h (max 24h); see: grants
+  grants                 live grants;   grants revoke <g>
   deny <n>    | d <n>    deny
   mode [auto|manual]     show or switch mode (auto = policy decides; manual = you do)
   consumer               enrolled consumers;   consumer revoke <consumerId|label>
@@ -148,9 +151,42 @@ export class Repl {
         return true;
       }
       case "approve":
-      case "a":
-        for (const a of args.length ? args : [""]) out(await this.daemon.approve(this.num(a)));
+      case "a": {
+        // `approve 3 for 30m` (or `a 3 30m`); several numbers may precede the duration.
+        const forAt = args.indexOf("for");
+        const durArg = forAt >= 0
+          ? args[forAt + 1]
+          : /^\d+[smh]$/.test(args.at(-1) ?? "")
+          ? args.at(-1)
+          : undefined;
+        if (forAt >= 0 && !durArg) throw new Error("usage: approve <n> for <30m|2h>");
+        const nums = args.filter((a, i) =>
+          a !== "for" && !(forAt >= 0 ? i === forAt + 1 : a === durArg)
+        );
+        const forMs = durArg ? parseDuration(durArg) : undefined;
+        for (const a of nums.length ? nums : [""]) {
+          out(await this.daemon.approve(this.num(a), forMs));
+        }
         return true;
+      }
+      case "grants": {
+        if (args[0] === "revoke") {
+          if (!args[1]) throw new Error("usage: grants revoke <g>");
+          out(this.daemon.revokeGrant(this.num(args[1])));
+          return true;
+        }
+        const gs = this.daemon.listGrants();
+        out(
+          gs.length
+            ? gs.map((g) =>
+              `#${g.id}  "${g.label}" → ${g.repo}  ${
+                Object.entries(g.permissions).map(([k, v]) => `${k}=${v}`).join(",")
+              }  ${g.left} left`
+            ).join("\n")
+            : "(no live grants)",
+        );
+        return true;
+      }
       case "deny":
       case "d":
         for (const a of args.length ? args : [""]) out(await this.daemon.deny(this.num(a)));

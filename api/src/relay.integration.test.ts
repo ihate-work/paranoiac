@@ -11,6 +11,7 @@ import app from "./index";
 
 const here = dirname(fileURLToPath(import.meta.url));
 let env: Env;
+let limited: Env; // same DB, rate limiting on
 let dispose: () => Promise<void>;
 
 beforeAll(async () => {
@@ -18,7 +19,9 @@ beforeAll(async () => {
     configPath: join(here, "../wrangler.toml"),
     persist: false,
   });
-  env = proxy.env;
+  // Rate limiting is off for the suite (many registrations from one "ip"); the limits tests turn it on.
+  env = { ...proxy.env, RATE_LIMIT_OFF: "1" } as Env;
+  limited = proxy.env;
   dispose = proxy.dispose;
   const dir = join(here, "../drizzle");
   for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
@@ -277,4 +280,41 @@ test("pending with no wait returns immediately and empty", async () => {
   const body = (await (await call("/pending", auth(p.pullToken))).json()) as any;
   expect(body).toEqual({ requests: [], enrollments: [] });
   expect(Date.now() - started).toBeLessThan(2000);
+});
+
+/* ------------------------------- abuse limits ------------------------------ */
+
+test("open endpoints reject oversized bodies", async () => {
+  const big = "x".repeat(20 * 1024);
+  for (const path of ["/provider/register", "/enroll", "/request"]) {
+    const res = await app.request(path, json({ publicKey: big }), limited, ctx);
+    expect(res.status, path).toBe(413);
+  }
+});
+
+test("a consumer can't queue more than the per-consumer pending cap", async () => {
+  const p = await registerProvider();
+  const { consumerId } = await enrollConsumer(p);
+  for (let i = 0; i < 10; i++) {
+    expect((await call("/request", json(signedFor(consumerId).signed))).status).toBe(200);
+  }
+  expect((await call("/request", json(signedFor(consumerId).signed))).status).toBe(429);
+  // another consumer is unaffected
+  const other = await enrollConsumer(p, "other");
+  expect((await call("/request", json(signedFor(other.consumerId).signed))).status).toBe(200);
+});
+
+test("registration is rate limited per client; the limit resets with the window", async () => {
+  const reg = () =>
+    app.request("/provider/register", json({ publicKey: randomPub() }), limited, ctx);
+  const statuses: number[] = [];
+  for (let i = 0; i < 12; i++) statuses.push((await reg()).status);
+  expect(statuses.filter((s) => s === 200).length).toBe(10);
+  expect(statuses.slice(10)).toEqual([429, 429]);
+  const limitedRes = await reg();
+  expect(limitedRes.headers.get("retry-after")).toMatch(/^\d+$/);
+
+  // age the window: the next request starts a fresh one
+  await limited.DB.prepare("UPDATE rate_limits SET window_start = window_start - 120").run();
+  expect((await reg()).status).toBe(200);
 });

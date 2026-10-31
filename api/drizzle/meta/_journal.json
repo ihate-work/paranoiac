@@ -8,6 +8,13 @@
       "when": 1793460030946,
       "tag": "0000_high_gunslinger",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1793465802453,
+      "tag": "0001_lucky_squadron_sinister",
+      "breakpoints": true
     }
   ]
 }

@@ -16,6 +16,15 @@ const consumerSchema = z.object({
   enrolledAt: z.string().optional(),
 });
 
+/** A live token we minted, kept (0600, with the rest of the state) only so revoking its consumer can kill it. */
+const issuedSchema = z.object({
+  consumerId: z.string(),
+  provider: z.string(),
+  token: z.string(),
+  /** ISO-8601; entries past this are pruned. */
+  expiresAt: z.string(),
+});
+
 const stateSchema = z.object({
   version: z.literal(1),
   /** Relay this identity is registered with. */
@@ -27,6 +36,7 @@ const stateSchema = z.object({
   publicKey: z.string(),
   privateKey: z.string(),
   consumers: z.array(consumerSchema).default([]),
+  issued: z.array(issuedSchema).default([]),
 });
 
 export type State = z.infer<typeof stateSchema>;
@@ -76,6 +86,7 @@ export async function ensureRegistered(
     publicKey: identity.publicKey,
     privateKey: identity.privateKey,
     consumers: [],
+    issued: [],
   };
   store.save(state);
   return { state, created: true };

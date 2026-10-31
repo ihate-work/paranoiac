@@ -67,6 +67,7 @@ function replHarness() {
     publicKey: "A".repeat(43),
     privateKey: "x",
     consumers: [{ consumerId: "c_abcdefgh1234", psk: "p", label: "devbox" }],
+    issued: [],
   });
   const relay: ProviderRelayPort = {
     pending: async () => ({ requests: [], enrollments: [] }),
@@ -139,4 +140,21 @@ test("CLI: --help, missing --config and bad flags exit cleanly without touching 
   expect(e.t()).toContain("--config is required");
   expect(await main(["--config", "x", "--mode", "yolo"], io)).toBe(2);
   expect(await main(["frobnicate", "--config", "x"], io)).toBe(2);
+});
+
+test("REPL: approve accepts `for <duration>` or a trailing duration; bad forms are reported", async () => {
+  const { repl, input, text } = replHarness();
+  const done = repl.start();
+  input.write(
+    "grants\napprove 9 for 30m\na 9 2h\napprove 9 for\napprove 9 for 99h\napprove 9 for 1d\ngrants revoke 5\nquit\n",
+  );
+  await done;
+  const t = text();
+  expect(t).toContain("(no live grants)");
+  // the number was parsed out, so the failure is about the missing item, not the syntax
+  expect((t.match(/no pending item #9/g) ?? []).length).toBe(2);
+  expect(t).toContain("usage: approve <n> for <30m|2h>");
+  expect(t).toContain("capped at 24h");
+  expect(t).toContain("bad duration \"1d\"");
+  expect(t).toContain("no live grant #5");
 });
