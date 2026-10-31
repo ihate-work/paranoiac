@@ -14,6 +14,6 @@
     "test"
   ],
   "exclude": [
-    "test/cli.integration.test.ts"
+    "test/*.integration.test.ts"
   ]
 }

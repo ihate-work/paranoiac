@@ -39,7 +39,7 @@ Per package: `pnpm --filter @paranoiac/api <script>` etc.
 
 ```sh
 make test           # unit tests (vitest) across all packages, plus test-cli
-make test-cli       # full stack, no browser: relay (local D1) + daemon + the real bash client
+make test-cli       # full stack, no browser, no real GitHub: relay (local D1) + daemon + the real bash client + real `git credential fill` against a fake GitHub (JWT-verifying; mint/lookup failures, revoke), and relay outage/reset recovery
 make e2e            # browser e2e tests, headed (default; app-shell smoke test only)
 make e2e-headless   # browser e2e tests, headless
 ```

@@ -23,9 +23,11 @@ api-reset:
 test: test-cli
 	pnpm -r test
 
-# Full stack, no browser: real relay (local D1) + headless key-provider daemon +
-# the real bash consumer (enroll, request-github-token, git-credential) against a
-# fake GitHub that verifies the app-JWT. Cross-language crypto interop lives here.
+# Full stack, no browser, no real GitHub: real relay (local D1) + headless key-provider
+# daemon + the real bash consumer (enroll, request-github-token, git-credential, also
+# via real `git credential fill`) against a fake GitHub that verifies the app-JWT and
+# can fail on demand. Also: grants, token revocation, relay outage/reset recovery.
+# Cross-language crypto interop lives here.
 test-cli:
 	pnpm --filter @paranoiac/key-provider test:cli
 

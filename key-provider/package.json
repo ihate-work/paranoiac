@@ -14,8 +14,8 @@
     "start": "tsx src/node/cli.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit",
-    "test": "vitest run --exclude 'test/cli.integration.test.ts'",
-    "test:cli": "vitest run test/cli.integration.test.ts"
+    "test": "vitest run --exclude 'test/*.integration.test.ts'",
+    "test:cli": "vitest run test/cli.integration.test.ts test/resilience.integration.test.ts"
   },
   "dependencies": {
     "@paranoiac/shared": "workspace:*",

@@ -128,6 +128,7 @@ interface Ctx {
   home: string;
   env: Record<string, string>;
   ghCalls: ReturnType<typeof fakeGithub>["calls"];
+  gh: ReturnType<typeof fakeGithub>;
   stop: () => void;
 }
 let t: Ctx;
@@ -179,6 +180,7 @@ beforeAll(async () => {
     home,
     env: { PARANOIAC_HOME: home },
     ghCalls: gh.calls,
+    gh,
     stop: () => abort.abort(),
   };
   (t as unknown as { providerId: string }).providerId = state.providerId;
@@ -484,3 +486,126 @@ test("not enrolled: a clear error pointing at `enroll`", async () => {
   expect(r.code).toBe(1);
   expect(r.stderr).toMatch(/not enrolled.*cmiw enroll/);
 });
+
+/* --------------- second consumer ("ci"): GitHub failure modes, revocation, grants --------------- */
+
+const ci = { home: "", env: {} as Record<string, string> };
+
+async function enrollCi() {
+  ci.home = join(t.home, "ci");
+  ci.env = { PARANOIAC_HOME: ci.home };
+  const enroll = runCli(
+    ["enroll", "--relay", t.relayUrl, "--provider", providerId(), "--label", "ci"],
+    ci.env,
+  );
+  const item = await waitFor(
+    "ci enrollment",
+    () => itemsOf("enroll").find((i) => i.kind === "enroll" && i.label === "ci"),
+  );
+  await t.daemon.approve(item.n);
+  expect((await enroll.done).code).toBe(0);
+}
+
+const WIDGETS = ["request-github-token", "--owner", "acme", "--repo", "widgets"];
+
+test(
+  "ci enrolls; GitHub refusing the mint (App lacks the permission) reaches it as a provider error",
+  async () => {
+    await enrollCi();
+    writeFileSync(t.cfgPath, t.cfgBase + ALLOW("ci"));
+    t.daemon.setMode("auto");
+
+    t.gh.fail.mint = 422;
+    const r = await runCli(WIDGETS, ci.env).done;
+    t.gh.fail.mint = undefined;
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/provider error: token mint failed \(422\)/);
+
+    t.gh.fail.install = 500;
+    const r2 = await runCli(WIDGETS, ci.env).done;
+    t.gh.fail.install = undefined;
+    expect(r2.stderr).toMatch(/provider error: installation lookup failed \(500\)/);
+
+    // and the provider is still fine afterwards
+    const ok = await runCli(WIDGETS, ci.env).done;
+    expect(ok.code, ok.stderr).toBe(0);
+  },
+  120_000,
+);
+
+test(
+  "git-credential through real git: `git credential fill` gets the token; other hosts get nothing",
+  async () => {
+    const fill = (input: string) =>
+      new Promise<{ code: number | null; out: string }>((resolve) => {
+        const child = spawn("git", [
+          "-c",
+          "credential.helper=",
+          "-c",
+          `credential.helper=!bash ${CLI} git-credential`,
+          "-c",
+          "credential.useHttpPath=true",
+          "credential",
+          "fill",
+        ], {
+          env: {
+            ...process.env,
+            ...ci.env,
+            GIT_TERMINAL_PROMPT: "0",
+            PARANOIAC_POLL_INTERVAL: "1",
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let out = "";
+        child.stdout.on("data", (d) => (out += d));
+        child.stdin.end(input);
+        child.on("close", (code) => resolve({ code, out }));
+      });
+
+    const gh = await fill("protocol=https\nhost=github.com\npath=acme/widgets.git\n\n");
+    expect(gh.code).toBe(0);
+    expect(gh.out).toMatch(/^username=x-access-token$/m);
+    expect(gh.out).toMatch(/^password=ghs_fake_widgets_contents$/m);
+    expect(t.ghCalls.at(-1)!.body.permissions).toEqual({ contents: "write" }); // always write
+
+    const other = await fill("protocol=https\nhost=gitlab.com\npath=acme/widgets.git\n\n");
+    expect(other.code).not.toBe(0); // nobody answered; git (prompts disabled) gives up
+    expect(other.out).not.toContain("password=");
+  },
+  60_000,
+);
+
+test("approve <n> for a period: the next request returns without touching the inbox", async () => {
+  t.daemon.setMode("manual");
+  writeFileSync(t.cfgPath, t.cfgBase); // no policy: everything asks
+  const first = runCli(WIDGETS, ci.env);
+  const item = await waitFor("ci request in inbox", () => itemsOf("request")[0]);
+  await t.daemon.approve(item.n, 30 * 60_000);
+  expect((await first.done).stdout.trim()).toBe("ghs_fake_widgets_contents");
+
+  const before = t.ghCalls.length;
+  const second = await runCli(WIDGETS, ci.env).done; // no one is at the keyboard
+  expect(second.code, second.stderr).toBe(0);
+  expect(second.stdout.trim()).toBe("ghs_fake_widgets_contents");
+  expect(itemsOf("request")).toEqual([]);
+  expect(t.ghCalls.length).toBeGreaterThan(before);
+
+  // a different repo still needs a human
+  const other = runCli(["request-github-token", "--owner", "acme", "--repo", "gadgets"], ci.env);
+  const item2 = await waitFor("gadgets request in inbox", () => itemsOf("request")[0]);
+  await t.daemon.deny(item2.n);
+  expect((await other.done).code).toBe(1);
+}, 120_000);
+
+test("revoking a consumer deletes its live tokens at GitHub, and it can't ask again", async () => {
+  const before = t.gh.revoked.length;
+  const msg = await t.daemon.revokeConsumer("ci");
+  expect(msg).toMatch(/revoked \d+\/\d+ live token\(s\) at the provider/);
+  expect(t.gh.revoked.length).toBeGreaterThan(before);
+  expect(t.gh.revoked.every((tok) => tok.startsWith("ghs_fake_"))).toBe(true);
+
+  const r = await runCli(WIDGETS, ci.env).done;
+  expect(r.code).toBe(1);
+  expect(r.stderr).toMatch(/failed to submit request/);
+  expect(t.daemon.listGrants()).toEqual([]); // its grant died with it
+}, 60_000);
