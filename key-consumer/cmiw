@@ -279,8 +279,8 @@ decrypt_response() {
 
 # ---- git credential helper -------------------------------------------------
 # https://git-scm.com/docs/git-credential — needs credential.useHttpPath=true so
-# git passes owner/repo. Permissions: PARANOIAC_PERMS="contents=write,issues=read"
-# (default: contents=write).
+# git passes owner/repo. Always asks for contents=write (git can't pass flags, and
+# push needs it); the provider's policy decides whether to allow it.
 cmd_git_credential() {
   local action="${1:-}" protocol="" host="" path="" key value
   [ "$action" = "get" ] || { cat >/dev/null; exit 0; }   # store/erase: nothing to do
@@ -301,17 +301,7 @@ cmd_git_credential() {
   repo="${repo%%/*}"
   [ -n "$owner" ] && [ -n "$repo" ] && [ "$owner" != "$path" ] || die "could not parse owner/repo from path: $path"
 
-  local perms="" pair k v pairs=()
-  if [ -n "${PARANOIAC_PERMS:-}" ]; then
-    perms="{}"
-    IFS=',' read -r -a pairs <<< "$PARANOIAC_PERMS"
-    for pair in "${pairs[@]}"; do
-      k="${pair%%=*}"; v="${pair#*=}"
-      perms="$(jq -cn --argjson p "$perms" --arg k "$k" --arg v "$v" '$p + {($k): $v}')"
-    done
-  fi
-
-  request_github_token "$owner" "$repo" "git credential for $owner/$repo" "$perms"
+  request_github_token "$owner" "$repo" "git credential for $owner/$repo"   # always DEFAULT_PERMS: git invokes us non-interactively
 
   local expiry
   expiry="$(printf %s "$EXPIRES_AT" | sed 's/\.[0-9]*Z$/Z/' | jq -Rr 'try fromdateiso8601 catch empty' 2>/dev/null || true)"
@@ -340,7 +330,7 @@ cmiw — get short-lived, scoped GitHub tokens from a key-provider
         git config --global credential.https://github.com.useHttpPath true
         git config --global credential.https://github.com.helper 'cache --timeout=3000'
         git config --global --add credential.https://github.com.helper '!cmiw git-credential'
-      (Asks for contents=write; PARANOIAC_PERMS=contents=read,issues=read overrides.)
+      (Always asks for contents=write; the provider's policy decides.)
 USAGE
 }
 
