@@ -44,7 +44,7 @@ const auth = (token: string): RequestInit => ({ headers: { authorization: `Beare
 const b64url = (b: Uint8Array) => Buffer.from(b).toString("base64url");
 const randomPub = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
 const uuid = () => crypto.randomUUID();
-const wiIdOf = () => "wi_" + b64url(crypto.getRandomValues(new Uint8Array(12)));
+const consumerIdOf = () => "c_" + b64url(crypto.getRandomValues(new Uint8Array(12)));
 const mac = "a".repeat(64);
 
 async function registerProvider() {
@@ -53,10 +53,10 @@ async function registerProvider() {
   return (await res.json()) as { providerId: string; pullToken: string };
 }
 
-/** Enroll + approve a consumer under `p`; returns its wiId. */
+/** Enroll + approve a consumer under `p`; returns its consumerId. */
 async function enrollConsumer(p: { providerId: string; pullToken: string }, label = "devbox") {
   const enrollId = uuid();
-  const wiId = wiIdOf();
+  const consumerId = consumerIdOf();
   expect(
     (await call(
       "/enroll",
@@ -66,15 +66,15 @@ async function enrollConsumer(p: { providerId: string; pullToken: string }, labe
   expect(
     (await call(
       "/enroll/decision",
-      json({ status: "approved", enrollId, wiId, confirm: mac }, p.pullToken),
+      json({ status: "approved", enrollId, consumerId, confirm: mac }, p.pullToken),
     )).status,
   ).toBe(200);
-  return { wiId, enrollId };
+  return { consumerId, enrollId };
 }
 
-const signedFor = (wiId: string, requestId = uuid()) => {
+const signedFor = (consumerId: string, requestId = uuid()) => {
   const body = {
-    wiId,
+    consumerId,
     requestId,
     issuedAt: Math.floor(Date.now() / 1000),
     scope: { provider: "github-app", owner: "acme", repo: "widgets" },
@@ -100,7 +100,7 @@ test("provider registration: id derives from the key, duplicates are refused, ke
   expect((await call(`/provider/${"Z".repeat(22)}`)).status).toBe(404);
 });
 
-test("enrollment: pending → approve → consumer sees wiId+confirm; registration is created", async () => {
+test("enrollment: pending → approve → consumer sees consumerId+confirm; registration is created", async () => {
   const p = await registerProvider();
   const enrollId = uuid();
   const publicKey = randomPub();
@@ -118,11 +118,11 @@ test("enrollment: pending → approve → consumer sees wiId+confirm; registrati
   expect(pend.enrollments).toHaveLength(1);
   expect(pend.enrollments[0]).toMatchObject({ enrollId, label: "devbox-agent", publicKey });
 
-  const wiId = wiIdOf();
+  const consumerId = consumerIdOf();
   expect(
     (await call(
       "/enroll/decision",
-      json({ status: "approved", enrollId, wiId, confirm: mac }, p.pullToken),
+      json({ status: "approved", enrollId, consumerId, confirm: mac }, p.pullToken),
     )).status,
   ).toBe(200);
   // deciding twice is refused
@@ -130,7 +130,7 @@ test("enrollment: pending → approve → consumer sees wiId+confirm; registrati
     .toBe(409);
 
   const after = await call(`/enroll/response?providerId=${p.providerId}&enrollId=${enrollId}`);
-  expect(await after.json()).toEqual({ status: "approved", wiId, confirm: mac });
+  expect(await after.json()).toEqual({ status: "approved", consumerId, confirm: mac });
   // no longer pending for the provider
   expect(((await (await call("/pending", auth(p.pullToken))).json()) as any).enrollments)
     .toHaveLength(0);
@@ -181,7 +181,7 @@ test("enrollment: a provider's queue is bounded", async () => {
   expect(over.status).toBe(429);
 });
 
-test("a wiId can't be claimed twice", async () => {
+test("a consumerId can't be claimed twice", async () => {
   const p = await registerProvider();
   const a = await enrollConsumer(p);
   const enrollId = uuid();
@@ -191,7 +191,7 @@ test("a wiId can't be claimed twice", async () => {
   );
   const res = await call(
     "/enroll/decision",
-    json({ status: "approved", enrollId, wiId: a.wiId, confirm: mac }, p.pullToken),
+    json({ status: "approved", enrollId, consumerId: a.consumerId, confirm: mac }, p.pullToken),
   );
   expect(res.status).toBe(409);
 });
@@ -199,8 +199,8 @@ test("a wiId can't be claimed twice", async () => {
 test("request → aggregate pending → outcome → response → audit, scoped to the owning provider", async () => {
   const p = await registerProvider();
   const other = await registerProvider();
-  const { wiId } = await enrollConsumer(p, "ci");
-  const { requestId, signed } = signedFor(wiId);
+  const { consumerId } = await enrollConsumer(p, "ci");
+  const { requestId, signed } = signedFor(consumerId);
 
   expect((await call("/request", json(signed))).status).toBe(200);
 
@@ -213,7 +213,7 @@ test("request → aggregate pending → outcome → response → audit, scoped t
 
   const outcome = {
     status: "issued",
-    wiId,
+    consumerId,
     requestId,
     response: { iv: "aXY=", ciphertext: "Y3Q=", tag: "b".repeat(64) },
   };
@@ -222,7 +222,7 @@ test("request → aggregate pending → outcome → response → audit, scoped t
   expect((await call("/outcome", json(outcome, "garbage"))).status).toBe(401);
   expect((await call("/outcome", json(outcome, p.pullToken))).status).toBe(200);
 
-  const resp = await call(`/response?wiId=${wiId}&requestId=${requestId}`);
+  const resp = await call(`/response?consumerId=${consumerId}&requestId=${requestId}`);
   expect(((await resp.json()) as any).status).toBe("issued");
   expect(((await (await call("/pending", auth(p.pullToken))).json()) as any).requests).toHaveLength(
     0,
@@ -231,29 +231,29 @@ test("request → aggregate pending → outcome → response → audit, scoped t
   const audit = (await (await call("/audit", auth(p.pullToken))).json()) as any[];
   expect(audit).toHaveLength(1);
   expect(audit[0]).toMatchObject({
-    wiId,
+    consumerId,
     label: "ci",
     outcome: "issued",
     scope: { owner: "acme", repo: "widgets" },
   });
   expect(await (await call("/audit", auth(other.pullToken))).json()).toEqual([]);
-  expect((await call(`/audit?wiId=${wiId}`, auth(other.pullToken))).status).toBe(404);
+  expect((await call(`/audit?consumerId=${consumerId}`, auth(other.pullToken))).status).toBe(404);
 });
 
 test("a request for an unenrolled consumer is refused", async () => {
-  const res = await call("/request", json(signedFor("wi_neverenrolled01").signed));
+  const res = await call("/request", json(signedFor("c_neverenrolled01").signed));
   expect(res.status).toBe(404);
 });
 
 test("revoke: only the owner may revoke; afterwards requests are refused", async () => {
   const p = await registerProvider();
   const other = await registerProvider();
-  const { wiId } = await enrollConsumer(p);
+  const { consumerId } = await enrollConsumer(p);
 
-  expect((await call("/wi/revoke", json({ wiId }, other.pullToken))).status).toBe(404);
-  expect((await call("/wi/revoke", json({ wiId }))).status).toBe(401);
-  expect((await call("/wi/revoke", json({ wiId }, p.pullToken))).status).toBe(200);
-  expect((await call("/request", json(signedFor(wiId).signed))).status).toBe(404);
+  expect((await call("/consumer/revoke", json({ consumerId }, other.pullToken))).status).toBe(404);
+  expect((await call("/consumer/revoke", json({ consumerId }))).status).toBe(401);
+  expect((await call("/consumer/revoke", json({ consumerId }, p.pullToken))).status).toBe(200);
+  expect((await call("/request", json(signedFor(consumerId).signed))).status).toBe(404);
 });
 
 test("pending long-poll returns as soon as an enrollment arrives", async () => {

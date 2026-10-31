@@ -68,17 +68,17 @@ export class ProviderRelay {
     return this.post("/outcome", outcome);
   }
 
-  revokeWi(wiId: string): Promise<{ ok: boolean }> {
-    return this.post("/wi/revoke", { wiId });
+  revokeConsumer(consumerId: string): Promise<{ ok: boolean }> {
+    return this.post("/consumer/revoke", { consumerId });
   }
 
-  audit(limit = 20, wiId?: string): Promise<AuditEntry[]> {
-    return this.get(`/audit?limit=${limit}${wiId ? `&wiId=${encodeURIComponent(wiId)}` : ""}`);
+  audit(limit = 20, consumerId?: string): Promise<AuditEntry[]> {
+    return this.get(`/audit?limit=${limit}${consumerId ? `&consumerId=${encodeURIComponent(consumerId)}` : ""}`);
   }
 }
 
 /** The slice of the relay a provider front-end uses; tests substitute an in-memory one. */
 export type ProviderRelayPort = Pick<
   ProviderRelay,
-  "pending" | "decideEnrollment" | "postOutcome" | "revokeWi" | "audit"
+  "pending" | "decideEnrollment" | "postOutcome" | "revokeConsumer" | "audit"
 >;

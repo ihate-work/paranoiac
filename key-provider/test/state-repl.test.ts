@@ -66,17 +66,17 @@ function replHarness() {
     pullToken: "t",
     publicKey: "A".repeat(43),
     privateKey: "x",
-    wis: [{ wiId: "wi_abcdefgh1234", psk: "p", label: "devbox" }],
+    consumers: [{ consumerId: "c_abcdefgh1234", psk: "p", label: "devbox" }],
   });
   const relay: ProviderRelayPort = {
     pending: async () => ({ requests: [], enrollments: [] }),
     decideEnrollment: async () => ({ ok: true }),
     postOutcome: async () => ({ ok: true }),
-    revokeWi: async () => ({ ok: true }),
+    revokeConsumer: async () => ({ ok: true }),
     audit: async () => [{
       id: 1,
       createdAt: "2026-01-01 00:00:00",
-      wiId: "wi_abcdefgh1234",
+      consumerId: "c_abcdefgh1234",
       label: "devbox",
       scope: { provider: "github-app", owner: "acme", repo: "widgets" },
       outcome: "issued",
@@ -96,12 +96,12 @@ function replHarness() {
 test("REPL: commands run in order, output is printed, quit ends it", async () => {
   const { repl, input, text } = replHarness();
   const done = repl.start();
-  input.write("help\ninfo\nwi\nmode auto\nmode\naudit\nls\nbogus\nquit\n");
+  input.write("help\ninfo\nconsumer\nmode auto\nmode\naudit\nls\nbogus\nquit\n");
   await done;
   const t = text();
   expect(t).toContain("approve <n>");
-  expect(t).toContain("paranoiac enroll --relay http://r.test --provider " + "P".repeat(22));
-  expect(t).toContain("wi_abcdefgh1234  \"devbox\"");
+  expect(t).toContain("cmiw enroll --relay http://r.test --provider " + "P".repeat(22));
+  expect(t).toContain("c_abcdefgh1234  \"devbox\"");
   expect(t).toContain("AUTO MODE");
   expect(t).toContain("mode: auto");
   expect(t).toContain("issued \"devbox\"");
@@ -113,14 +113,14 @@ test("REPL: commands run in order, output is printed, quit ends it", async () =>
 test("REPL: bad input is reported, not fatal; EOF without quit is distinguishable", async () => {
   const { repl, input, text } = replHarness();
   const done = repl.start();
-  input.write("approve\napprove 9\nmode sideways\nwi revoke\nshow 1\n");
+  input.write("approve\napprove 9\nmode sideways\nconsumer revoke\nshow 1\n");
   input.end();
   await done;
   const t = text();
   expect(t).toContain("expected an item number");
   expect(t).toContain("no pending item #9");
   expect(t).toContain("mode must be auto or manual");
-  expect(t).toContain("usage: wi revoke");
+  expect(t).toContain("usage: consumer revoke");
   expect(repl.quit).toBe(false);
 });
 

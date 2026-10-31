@@ -12,7 +12,7 @@ const scope = (
   repo,
   ...(permissions ? { permissions } : {}),
 });
-const who = { label: "devbox", wiId: "wi_aaaaaaaaaaaa" };
+const who = { label: "devbox", consumerId: "c_aaaaaaaaaaaa" };
 const policy = (p: unknown) => policySchema.parse(p);
 
 test("globs: wildcard, case-insensitive, anchored, regex chars literal", () => {
@@ -68,12 +68,12 @@ test("first match wins: an explicit deny before a broad allow", () => {
   expect(evaluate(p, who, scope("other"))).toMatchObject({ action: "allow", rule: 1 });
 });
 
-test("a wi pin disambiguates same-label consumers", () => {
+test("a consumer pin disambiguates same-label consumers", () => {
   const p = policy({
-    rules: [{ label: "devbox", wi: "wi_aaaaaaaaaaaa", provider: "github-app", repos: ["acme/*"] }],
+    rules: [{ label: "devbox", consumerId: "c_aaaaaaaaaaaa", provider: "github-app", repos: ["acme/*"] }],
   });
   expect(evaluate(p, who, scope("w")).action).toBe("allow");
-  expect(evaluate(p, { ...who, wiId: "wi_bbbbbbbbbbbb" }, scope("w")).action).toBe("deny");
+  expect(evaluate(p, { ...who, consumerId: "c_bbbbbbbbbbbb" }, scope("w")).action).toBe("deny");
 });
 
 test("the stub rule (empty repos) matches nothing", () => {

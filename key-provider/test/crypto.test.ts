@@ -1,7 +1,7 @@
 import { createPublicKey, createSign, createVerify } from "node:crypto";
 import { expect, test } from "vitest";
 import {
-  deriveWiKeys,
+  deriveConsumerKeys,
   importAppKey,
   openResponse,
   sealResponse,
@@ -12,8 +12,8 @@ import {
 import { genRsa, makeConsumer } from "./helpers";
 
 test("request MAC verifies, and fails for a tampered payload or another PSK", async () => {
-  const a = await deriveWiKeys((await makeConsumer()).psk);
-  const b = await deriveWiKeys((await makeConsumer()).psk);
+  const a = await deriveConsumerKeys((await makeConsumer()).psk);
+  const b = await deriveConsumerKeys((await makeConsumer()).psk);
   const { payload, mac } = await signRequestPayload(a.kAuth, { hello: "world" });
   expect(await verifyRequestMac(a.kAuth, payload, mac)).toBe(true);
   expect(await verifyRequestMac(a.kAuth, payload + "x", mac)).toBe(false);
@@ -21,19 +21,19 @@ test("request MAC verifies, and fails for a tampered payload or another PSK", as
 });
 
 test("subkeys are distinct (no key reuse across MAC and cipher)", async () => {
-  const k = await deriveWiKeys((await makeConsumer()).psk);
+  const k = await deriveConsumerKeys((await makeConsumer()).psk);
   const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
   expect(new Set([hex(k.kAuth), hex(k.kEnc), hex(k.kMac)]).size).toBe(3);
 });
 
-test("sealed response round-trips and is bound to requestId + wiId", async () => {
-  const k = await deriveWiKeys((await makeConsumer()).psk);
-  const box = await sealResponse(k, { token: "ghs_x" }, "req-1", "wi_a");
-  expect(await openResponse(k, box, "req-1", "wi_a")).toEqual({ token: "ghs_x" });
-  await expect(openResponse(k, box, "req-2", "wi_a")).rejects.toThrow(/tag/);
-  await expect(openResponse(k, box, "req-1", "wi_b")).rejects.toThrow(/tag/);
+test("sealed response round-trips and is bound to requestId + consumerId", async () => {
+  const k = await deriveConsumerKeys((await makeConsumer()).psk);
+  const box = await sealResponse(k, { token: "ghs_x" }, "req-1", "c_a");
+  expect(await openResponse(k, box, "req-1", "c_a")).toEqual({ token: "ghs_x" });
+  await expect(openResponse(k, box, "req-2", "c_a")).rejects.toThrow(/tag/);
+  await expect(openResponse(k, box, "req-1", "c_b")).rejects.toThrow(/tag/);
   await expect(
-    openResponse(k, { ...box, ciphertext: box.ciphertext.replace(/.$/, "A") }, "req-1", "wi_a"),
+    openResponse(k, { ...box, ciphertext: box.ciphertext.replace(/.$/, "A") }, "req-1", "c_a"),
   ).rejects.toThrow();
 });
 

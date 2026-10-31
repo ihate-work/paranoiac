@@ -5,15 +5,15 @@ import { DEFAULT_GITHUB_PERMISSIONS } from "./providers/github-app";
 /**
  * Approval policy for the headless provider (doc/milestone-v0.2 §3).
  * First matching rule wins. A rule matches a request when its consumer
- * (label and/or wi pin), provider and repo glob match — and, for `allow`, the
+ * (label and/or consumerId pin), provider and repo glob match — and, for `allow`, the
  * requested permissions fit within `maxPermissions`. Pure: no I/O.
  */
 
 export const ruleSchema = z.object({
   /** Consumer label, as the human saw it at enrollment. Omit to match any. */
   label: z.string().optional(),
-  /** Pin to one exact wiId (labels are not unique). */
-  wi: z.string().optional(),
+  /** Pin to one exact consumerId (labels are not unique). */
+  consumerId: z.string().optional(),
   provider: z.literal("github-app"),
   /** `owner/repo` globs (`*` wildcards, case-insensitive). */
   repos: z.array(z.string()).default([]),
@@ -53,9 +53,9 @@ export function permissionsWithin(requested: GithubPermissions, max: GithubPermi
   );
 }
 
-function matches(rule: Rule, who: { label: string; wiId: string }, scope: Scope): boolean {
+function matches(rule: Rule, who: { label: string; consumerId: string }, scope: Scope): boolean {
   if (rule.label !== undefined && rule.label !== who.label) return false;
-  if (rule.wi !== undefined && rule.wi !== who.wiId) return false;
+  if (rule.consumerId !== undefined && rule.consumerId !== who.consumerId) return false;
   if (rule.provider !== scope.provider) return false;
   const slug = `${scope.owner}/${scope.repo}`;
   if (!rule.repos.some((g) => globToRegExp(g).test(slug))) return false;
@@ -69,7 +69,7 @@ function matches(rule: Rule, who: { label: string; wiId: string }, scope: Scope)
 
 export function evaluate(
   policy: Policy,
-  who: { label: string; wiId: string },
+  who: { label: string; consumerId: string },
   scope: Scope,
 ): PolicyDecision {
   for (let i = 0; i < policy.rules.length; i++) {

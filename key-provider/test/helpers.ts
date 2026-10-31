@@ -1,5 +1,5 @@
 import { createPublicKey, createVerify, generateKeyPairSync } from "node:crypto";
-import { b64urlEncode, type ConsumerRecord, deriveWiKeys, signRequestPayload } from "../src";
+import { b64urlEncode, type ConsumerRecord, deriveConsumerKeys, signRequestPayload } from "../src";
 
 export function genRsa() {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", {
@@ -73,20 +73,20 @@ export function fakeGithub(
 
 export async function makeConsumer(label = "devbox"): Promise<ConsumerRecord> {
   return {
-    wiId: "wi_" + b64urlEncode(crypto.getRandomValues(new Uint8Array(12))),
+    consumerId: "c_" + b64urlEncode(crypto.getRandomValues(new Uint8Array(12))),
     psk: b64urlEncode(crypto.getRandomValues(new Uint8Array(32))),
     label,
   };
 }
 
 export async function signedRequest(
-  wi: ConsumerRecord,
+  consumer: ConsumerRecord,
   scope: Record<string, unknown> = { provider: "github-app", owner: "acme", repo: "widgets" },
   over: Record<string, unknown> = {},
 ) {
-  const keys = await deriveWiKeys(wi.psk);
+  const keys = await deriveConsumerKeys(consumer.psk);
   const body = {
-    wiId: wi.wiId,
+    consumerId: consumer.consumerId,
     requestId: crypto.randomUUID(),
     issuedAt: Math.floor(Date.now() / 1000),
     scope,

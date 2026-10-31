@@ -36,7 +36,7 @@ test("submit rejects a malformed signed request", async () => {
 
 test("submit rejects a stale request before touching the DB", async () => {
   const payload = b64url(JSON.stringify({
-    wiId: "wi_abcd1234",
+    consumerId: "c_abcd1234",
     requestId: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
     issuedAt: 1, // ancient
     scope: { provider: "github-app", owner: "acme", repo: "widgets" },
@@ -46,7 +46,7 @@ test("submit rejects a stale request before touching the DB", async () => {
 });
 
 test("revoke without a pull-token is unauthorized", async () => {
-  const res = await post("/wi/revoke", { wiId: "wi_abcd1234" });
+  const res = await post("/consumer/revoke", { consumerId: "c_abcd1234" });
   expect(res.status).toBe(401);
 });
 
@@ -60,8 +60,8 @@ test("enrollment decisions require a provider pull-token", async () => {
   expect(res.status).toBe(401);
 });
 
-test("response requires wiId and requestId", async () => {
-  const res = await app.request("/response?wiId=wi_abcd1234", { method: "GET" }, env);
+test("response requires consumerId and requestId", async () => {
+  const res = await app.request("/response?consumerId=c_abcd1234", { method: "GET" }, env);
   expect(res.status).toBe(400);
 });
 

@@ -24,11 +24,11 @@ a local D1 instead).
 | v0.1 term       | v0.2 term               | Notes                                                           |
 | --------------- | ----------------------- | --------------------------------------------------------------- |
 | H (device)      | **key-provider** (role) | Holds the key, approves, mints. The webui _was_ the only one.   |
-| WI (workload)   | **key-consumer** (role) | Runs the bash client. Wire fields keep the name `wiId`.         |
-| `cli/paranoiac` | `cmiw` (later)          | Rename is a separate mechanical commit; **not in this change**. |
+| WI (workload)   | **key-consumer** (role) | Runs the bash client. Wire field `wiId` was renamed `consumerId` (v0.2.1). |
+| `cli/paranoiac`  | `key-consumer/cmiw`    | Renamed after the spike (v0.2.1); identity dir stays `~/.config/paranoiac`. |
 | `api/` (W)      | W, unchanged in role    | Still a blind relay.                                            |
 
-Wire names (`wiId`, `wi_registrations`, …) are **not** renamed here; that churn
+Wire names (`consumerId`, `consumer_registrations`, …) are **not** renamed here; that churn
 belongs with the `cmiw` rename.
 
 ## What gets built
@@ -41,7 +41,7 @@ belongs with the `cmiw` rename.
     readline REPL, the CLI entry (`pnpm provider`).
 - `api/` — W gains provider-addressed endpoints (below); the v0.1 per-WI
   registration path is removed.
-- `cli/paranoiac` — gains `enroll` and `git-credential`; the baked-in
+- `key-consumer/cmiw` — gains `enroll` and `git-credential`; the baked-in
   `__WI_ID__/__PSK__/__WORKER_URL__` template placeholders go away in favour of
   an enrolled identity file.
 - `webui/` — **deliberately left broken** (see [Backlog](#backlog)).
@@ -89,7 +89,7 @@ providers:
 policy:
   default: deny # for unmatched requests: deny | ask
   rules: # first match wins
-    - label: devbox-agent # consumer label (+ optional `wi: wi_…` pin)
+    - label: devbox-agent # consumer label (+ optional `consumerId: c_…` pin)
       provider: github-app
       repos: ["acme/*", "me/widgets"]
       maxPermissions: { contents: write }
@@ -102,7 +102,7 @@ For `allow`, the requested permissions (default `{contents: read}`) must also be
 and evaluation continues. In `manual` mode the policy is advisory: the REPL
 shows what it _would_ have done.
 
-**Policy keys on the consumer label**, not `wi_id` (random, unknown until
+**Policy keys on the consumer label**, not `consumer_id` (random, unknown until
 enrollment). When an enrollment is approved and no rule mentions its label, the
 daemon appends a harmless stub rule (matches nothing) so there is something to
 edit. Labels are not unique; pin with `wi:` when it matters.
@@ -132,11 +132,11 @@ consumer:         GET /provider/<provider_id> → P_pub;  check hash(P_pub) == p
 
 provider REPL:    shows  enroll #n  label=…  fingerprint=xxxx-xxxx-xxxx-xxxx
                   human compares the two fingerprints (both terminals are in front of them)
-                  approve → wiId = random; PSK = HKDF(X25519(P, C_pub), info = ctx)
-                  confirm = HMAC(k_auth(PSK), "paranoiac/v1/enroll-confirm." enrollId "." wiId)
-                  POST /enroll/decision {enrollId, approved, wiId, confirm}   (W registers wiId → provider)
+                  approve → consumerId = random; PSK = HKDF(X25519(P, C_pub), info = ctx)
+                  confirm = HMAC(k_auth(PSK), "paranoiac/v1/enroll-confirm." enrollId "." consumerId)
+                  POST /enroll/decision {enrollId, approved, consumerId, confirm}   (W registers consumerId → provider)
 
-consumer:         polls /enroll/response → {wiId, confirm}
+consumer:         polls /enroll/response → {consumerId, confirm}
                   PSK = HKDF(X25519(C, P_pub), info = ctx);  verify confirm;  store identity
 ```
 
@@ -168,14 +168,14 @@ leak; the interactive fingerprint already gates).
 | `POST /enroll`            | consumer | —           | queue an enrollment request                                                                 |
 | `GET /enroll/response`    | consumer | enrollId    | poll the decision (202 until ready)                                                         |
 | `GET /pending?wait=N`     | provider | pull-token  | **aggregate** long-poll (≤25 s): `{requests, enrollments}` for all the provider's consumers |
-| `POST /enroll/decision`   | provider | pull-token  | approve/deny; on approve registers `wiId` → provider                                        |
-| `POST /request`           | consumer | HMAC (by P) | unchanged; routes via `wiId` → provider                                                     |
-| `POST /outcome`           | provider | pull-token  | unchanged, but the `wiId` must belong to the caller                                         |
+| `POST /enroll/decision`   | provider | pull-token  | approve/deny; on approve registers `consumerId` → provider                                        |
+| `POST /request`           | consumer | HMAC (by P) | unchanged; routes via `consumerId` → provider                                                     |
+| `POST /outcome`           | provider | pull-token  | unchanged, but the `consumerId` must belong to the caller                                         |
 | `GET /response`           | consumer | requestId   | unchanged                                                                                   |
-| `POST /wi/revoke`         | provider | pull-token  | revoke one consumer                                                                         |
-| `GET /audit`              | provider | pull-token  | rows for the provider's consumers (optional `wiId`)                                         |
+| `POST /consumer/revoke`         | provider | pull-token  | revoke one consumer                                                                         |
+| `GET /audit`              | provider | pull-token  | rows for the provider's consumers (optional `consumerId`)                                         |
 
-Tables: `providers`, `wi_registrations` (now keyed to `provider_id`, no push
+Tables: `providers`, `consumer_registrations` (now keyed to `provider_id`, no push
 sub), `enrollments`, plus the existing `pending_requests`, `responses`,
 `audit_log`. v0.1 was never deployed, so the migration history is regenerated as
 a single fresh `0000`. WebPush becomes **optional per provider** (nullable
@@ -185,11 +185,11 @@ Long-poll is a ≤25 s server-side loop over D1 at 1 s granularity; clients fall
 back to short polls. _Rejected:_ per-consumer polling (N requests per interval,
 latency = interval); SSE (awkward on Workers/D1).
 
-### 7. Consumer (`cli/paranoiac`, to become `cmiw`)
+### 7. Consumer (`key-consumer/cmiw`, to become `cmiw`)
 
 - `enroll --relay URL --provider ID [--label NAME]` — per §5; writes
   `~/.config/paranoiac/identity.json` (0600; `PARANOIAC_HOME` overrides).
-  `PARANOIAC_WI_ID/PSK/WORKER_URL` env still override (tests).
+  `PARANOIAC_CONSUMER_ID/PSK/WORKER_URL` env still override (tests).
 - `request-github-token` — unchanged behaviour, reads the identity file.
 - `git-credential get|store|erase` — the git credential-helper protocol,
   ported from tokenbroker's helper (`host=github.com`, `useHttpPath`,
@@ -199,7 +199,7 @@ latency = interval); SSE (awkward on Workers/D1).
   ```sh
   git config --global credential.https://github.com.useHttpPath true
   git config --global credential.https://github.com.helper 'cache --timeout=3000'
-  git config --global --add credential.https://github.com.helper '!paranoiac git-credential'
+  git config --global --add credential.https://github.com.helper '!cmiw git-credential'
   ```
 - X25519 via `openssl genpkey/pkeyutl` (openssl ≥ 3, already required).
 
@@ -238,7 +238,6 @@ machine you don't fully trust.
   incoming-enrollment view; provider registration with a push sub). Until then
   `webui` is **excluded from the root `typecheck` / `test` scripts** and cannot
   talk to the new W. Add it back when ported.
-- Rename `cli/` → `key-consumer/` and the script to `cmiw`; rename `wiId` on the
-  wire.
+- ~~Rename `cli/` → `key-consumer/`, script → `cmiw`, wire `wiId` → `consumerId`~~ — done in v0.2.1.
 - Passphrase/keychain `KeyStore`; ML/heuristic semi-auto; more providers.
 - Long-lived `DELETE /installation/token` on revoke.

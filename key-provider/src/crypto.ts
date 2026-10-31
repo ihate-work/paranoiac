@@ -1,7 +1,7 @@
 /**
  * Provider-side crypto. All WebCrypto (works in browsers and Node >= 20); no key
  * material is logged. Mirrors the contract the bash consumer implements (see
- * shared/src/index.ts CRYPTO and cli/paranoiac) so the two interoperate.
+ * shared/src/index.ts CRYPTO and key-consumer/cmiw) so the two interoperate.
  *
  *  - per-consumer keys: HKDF subkeys of the PSK (k_auth / k_enc / k_mac).
  *  - verify a consumer's request MAC; seal the granted token (CBC + HMAC) to it.
@@ -45,14 +45,14 @@ export async function hkdfBytes(
 
 /* ------------------------------ per-WI keys ----------------------------- */
 
-export interface WiKeys {
+export interface ConsumerKeys {
   kAuth: Uint8Array<ArrayBuffer>;
   kEnc: Uint8Array<ArrayBuffer>;
   kMac: Uint8Array<ArrayBuffer>;
 }
 
 /** Derive the three per-consumer subkeys from the PSK (base64url, 32 bytes). */
-export async function deriveWiKeys(pskB64url: string): Promise<WiKeys> {
+export async function deriveConsumerKeys(pskB64url: string): Promise<ConsumerKeys> {
   const psk = b64urlDecode(pskB64url);
   const empty = new Uint8Array(0);
   const [kAuth, kEnc, kMac] = await Promise.all([
@@ -95,10 +95,10 @@ export interface ResponseBox {
 
 /** Encrypt-then-MAC the granted token to the consumer (AES-256-CBC + HMAC). */
 export async function sealResponse(
-  keys: Pick<WiKeys, "kEnc" | "kMac">,
+  keys: Pick<ConsumerKeys, "kEnc" | "kMac">,
   plaintext: unknown,
   requestId: string,
-  wiId: string,
+  consumerId: string,
 ): Promise<ResponseBox> {
   const iv = crypto.getRandomValues(new Uint8Array(16));
   const k = await subtle.importKey("raw", ab(keys.kEnc), { name: "AES-CBC" }, false, ["encrypt"]);
@@ -107,18 +107,18 @@ export async function sealResponse(
   );
   const ivB64 = b64encode(iv);
   const ctB64 = b64encode(ct);
-  const tag = await hmacHex(keys.kMac, `${ivB64}.${ctB64}.${requestId}.${wiId}`);
+  const tag = await hmacHex(keys.kMac, `${ivB64}.${ctB64}.${requestId}.${consumerId}`);
   return { iv: ivB64, ciphertext: ctB64, tag };
 }
 
 /** Open a sealed response (verify tag, then decrypt). Used by tests. */
 export async function openResponse<T = unknown>(
-  keys: Pick<WiKeys, "kEnc" | "kMac">,
+  keys: Pick<ConsumerKeys, "kEnc" | "kMac">,
   box: ResponseBox,
   requestId: string,
-  wiId: string,
+  consumerId: string,
 ): Promise<T> {
-  const expected = await hmacHex(keys.kMac, `${box.iv}.${box.ciphertext}.${requestId}.${wiId}`);
+  const expected = await hmacHex(keys.kMac, `${box.iv}.${box.ciphertext}.${requestId}.${consumerId}`);
   if (!macEqual(expected, box.tag)) throw new Error("response tag mismatch");
   const k = await subtle.importKey("raw", ab(keys.kEnc), { name: "AES-CBC" }, false, ["decrypt"]);
   const pt = await subtle.decrypt(

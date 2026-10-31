@@ -15,7 +15,7 @@ providers:
 policy:
   default: deny # unmatched requests: deny | ask (ask = hand to the REPL)
   rules: [] # first match wins. Example:
-#  - label: devbox-agent            # consumer label as shown at enrollment (+ optional `wi: wi_…` pin)
+#  - label: devbox-agent            # consumer label as shown at enrollment (+ optional `consumerId: c_…` pin)
 #    provider: github-app
 #    repos: ["acme/*", "me/widgets"]  # owner/repo globs
 #    maxPermissions: { contents: write }   # ceiling; omitted = only contents: read

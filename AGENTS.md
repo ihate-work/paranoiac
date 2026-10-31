@@ -1,7 +1,7 @@
 # Development
 
 `paranoiac` is a pnpm workspace: `shared/`, `api/`, `key-provider/`, `webui/`,
-plus the `cli/paranoiac` bash key-consumer client.
+plus the `key-consumer/cmiw` bash key-consumer client.
 
 ## Prerequisites
 
@@ -20,7 +20,7 @@ pnpm install
 - `api/` — hono **blind relay** + audit. Drizzle ORM over Cloudflare D1, zod for validation. Runs on Cloudflare Workers via wrangler. Holds no GitHub secret.
 - `key-provider/` — `@paranoiac/key-provider`. The core (crypto, X25519 enrollment, `KeyProvider` interface + `github-app`, relay client, approve/deny flow, policy) is browser-safe; `src/node/` is the **headless daemon** (state file, reloadable YAML config/policy, readline REPL, `cli.ts`). See [doc/milestone-v0.2-key-provider.md](./doc/milestone-v0.2-key-provider.md).
 - `webui/` — the browser device: Vite + preact + PrimeReact PWA. **Currently broken** against the v0.2 relay (it still uses the v0.1 WI-generation flow) and excluded from the root `typecheck`/`test`; porting it onto `key-provider` core is on the backlog in the v0.2 doc.
-- `cli/paranoiac` — bash key-consumer client (bash + openssl + curl + jq): `enroll`, `request-github-token`, `git-credential`. To be renamed `key-consumer`/`cmiw`. Tested by `make test-cli`.
+- `key-consumer/cmiw` — bash key-consumer client (bash + openssl + curl + jq): `enroll`, `request-github-token`, `git-credential`. Tested by `make test-cli`.
 
 ## Common commands
 
@@ -87,7 +87,7 @@ pnpm provider --config key-provider.yaml            # manual: you approve in the
 pnpm provider --config key-provider.yaml --mode auto # policy mints with no human
 ```
 
-On start it prints the `paranoiac enroll --relay … --provider …` line for the
+On start it prints the `cmiw enroll --relay … --provider …` line for the
 consumer. The config (policy, PEM path) is re-read on every decision — no
 restart. Enrollment always needs a human: compare the fingerprint the consumer
 prints with the one the REPL shows, then `approve <n>`.
@@ -98,7 +98,7 @@ prints with the one the REPL shows, then `approve <n>`.
 and [v0.2](./doc/milestone-v0.2-key-provider.md)), not a token minter. Endpoints
 (validated with schemas from `@paranoiac/shared`): `/provider/register`,
 `/provider/:id`, `/enroll`, `/enroll/response`, `/enroll/decision`, `/pending`
-(aggregate long-poll), `/request`, `/outcome`, `/response`, `/wi/revoke`,
+(aggregate long-poll), `/request`, `/outcome`, `/response`, `/consumer/revoke`,
 `/audit`, `/push/key`. DB-backed behaviour is tested against a real local D1. It holds no GitHub secret — the private key lives only on
 the device (H), and the device mints tokens against GitHub directly.
 
@@ -127,4 +127,4 @@ pnpm --filter @paranoiac/api db:migrate        # apply to remote D1
 
 ## WebUI (`webui/`)
 
-PrimeReact targets React, so `vite.config.ts` and `tsconfig.json` alias `react`/`react-dom` to `preact/compat`. The dev server proxies the relay paths (`/wi`, `/request`, `/pending`, `/outcome`, `/response`, `/audit`, `/push`) to the local api worker, and allows `?raw`-importing `cli/paranoiac` from the repo root.
+PrimeReact targets React, so `vite.config.ts` and `tsconfig.json` alias `react`/`react-dom` to `preact/compat`. The dev server proxies the relay paths (`/consumer`, `/request`, `/pending`, `/outcome`, `/response`, `/audit`, `/push`) to the local api worker, and allows `?raw`-importing `key-consumer/cmiw` from the repo root.

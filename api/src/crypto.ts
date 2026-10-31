@@ -8,7 +8,7 @@ export async function sha256hex(input: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** A url-safe random token (default 32 bytes). Used for wiId and pull-tokens. */
+/** A url-safe random token (default 32 bytes). Used for consumerId and pull-tokens. */
 export function randomToken(bytes = 32): string {
   const buf = new Uint8Array(bytes);
   crypto.getRandomValues(buf);

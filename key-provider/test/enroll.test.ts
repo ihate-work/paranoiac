@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import {
   approveEnrollment,
   consumerFinish,
-  deriveWiKeys,
+  deriveConsumerKeys,
   fingerprint,
   generateProviderIdentity,
   generateX25519,
@@ -42,19 +42,19 @@ test("both sides agree on the PSK without it crossing the wire; sealed responses
     providerPublicKey: provider.publicKey,
     consumer,
     enrollId: id,
-    wiId: approval.wiId,
+    consumerId: approval.consumerId,
     confirm: approval.confirm,
   });
   expect(consumerPsk).toBe(approval.psk);
 
-  const keys = await deriveWiKeys(consumerPsk);
+  const keys = await deriveConsumerKeys(consumerPsk);
   const box = await sealResponse(
-    await deriveWiKeys(approval.psk),
+    await deriveConsumerKeys(approval.psk),
     { token: "t" },
     "r",
-    approval.wiId,
+    approval.consumerId,
   );
-  expect(await openResponse(keys, box, "r", approval.wiId)).toEqual({ token: "t" });
+  expect(await openResponse(keys, box, "r", approval.consumerId)).toEqual({ token: "t" });
 });
 
 test("a substituted provider key is rejected by the provider-id pin", async () => {
@@ -72,7 +72,7 @@ test("a substituted provider key is rejected by the provider-id pin", async () =
       providerPublicKey: mitm.publicKey,
       consumer,
       enrollId: id,
-      wiId: approval.wiId,
+      consumerId: approval.consumerId,
       confirm: approval.confirm,
     }),
   ).rejects.toThrow(/provider id/);
@@ -88,13 +88,13 @@ test("a forged 'approved' (no PSK) fails the key confirmation", async () => {
       providerPublicKey: provider.publicKey,
       consumer,
       enrollId: id,
-      wiId: "wi_forged000001",
+      consumerId: "c_forged000001",
       confirm: "0".repeat(64),
     }),
   ).rejects.toThrow(/confirmation/);
 });
 
-test("confirmation is bound to the enrollment and the wiId", async () => {
+test("confirmation is bound to the enrollment and the consumerId", async () => {
   const provider = await generateProviderIdentity();
   const consumer = await generateX25519();
   const id = enrollId();
@@ -104,9 +104,9 @@ test("confirmation is bound to the enrollment and the wiId", async () => {
   });
   const base = { providerId: provider.providerId, providerPublicKey: provider.publicKey, consumer };
   await expect(
-    consumerFinish({ ...base, enrollId: id, wiId: "wi_someoneelse01", confirm: a.confirm }),
+    consumerFinish({ ...base, enrollId: id, consumerId: "c_someoneelse01", confirm: a.confirm }),
   ).rejects.toThrow(/confirmation/);
-  await expect(consumerFinish({ ...base, enrollId: enrollId(), wiId: a.wiId, confirm: a.confirm }))
+  await expect(consumerFinish({ ...base, enrollId: enrollId(), consumerId: a.consumerId, confirm: a.confirm }))
     .rejects.toThrow(/confirmation/);
 });
 
@@ -125,7 +125,7 @@ test("a substituted consumer key yields a different PSK than the consumer's", as
       providerPublicKey: provider.publicKey,
       consumer,
       enrollId: id,
-      wiId: forAttacker.wiId,
+      consumerId: forAttacker.consumerId,
       confirm: forAttacker.confirm,
     }),
   ).rejects.toThrow(/confirmation/);

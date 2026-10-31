@@ -10,7 +10,7 @@ import {
 } from "./index";
 
 const validBody = {
-  wiId: "wi_abcd1234",
+  consumerId: "c_abcd1234",
   requestId: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
   issuedAt: 1_700_000_000,
   scope: { provider: "github-app" as const, owner: "acme", repo: "widgets" },
@@ -79,19 +79,19 @@ test("enrollment request carries a key, never a PSK", () => {
   expect(Object.keys(ok.success ? ok.data : {})).not.toContain("psk");
 });
 
-test("an approved enrollment decision must carry wiId and confirm", () => {
+test("an approved enrollment decision must carry consumerId and confirm", () => {
   const base = { enrollId: validBody.requestId };
   expect(enrollmentDecisionSchema.safeParse({ ...base, status: "denied" }).success).toBe(true);
   expect(enrollmentDecisionSchema.safeParse({ ...base, status: "approved" }).success).toBe(false);
   expect(
-    enrollmentDecisionSchema.safeParse({ ...base, status: "approved", wiId: "wi_abcd1234", confirm: mac }).success,
+    enrollmentDecisionSchema.safeParse({ ...base, status: "approved", consumerId: "c_abcd1234", confirm: mac }).success,
   ).toBe(true);
 });
 
 test("issued outcome carries an encrypted response; denied does not", () => {
   const issued = requestOutcomeSchema.safeParse({
     status: "issued",
-    wiId: "wi_abcd1234",
+    consumerId: "c_abcd1234",
     requestId: validBody.requestId,
     response: { iv: "aXY=", ciphertext: "Y3Q=", tag: "b".repeat(64) },
   });
@@ -99,7 +99,7 @@ test("issued outcome carries an encrypted response; denied does not", () => {
 
   const denied = requestOutcomeSchema.safeParse({
     status: "denied",
-    wiId: "wi_abcd1234",
+    consumerId: "c_abcd1234",
     requestId: validBody.requestId,
   });
   expect(denied.success).toBe(true);

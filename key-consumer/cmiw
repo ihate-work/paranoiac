@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 #
-# paranoiac — key-consumer client (to be renamed `cmiw`; see doc/milestone-v0.2-key-provider.md).
+# cmiw — paranoiac key-consumer client (bash + openssl + curl + jq).
 #
 # Requests short-lived, scoped GitHub tokens from a key-provider via the relay.
 # A provider (the browser device, or the headless daemon) must approve each
 # request before a token is issued.
 #
-#   paranoiac enroll --relay URL --provider ID [--label NAME]   # once per consumer
-#   paranoiac request-github-token --owner O --repo R [--perm k=v]... [--reason ...]
-#   paranoiac git-credential get                                # git credential helper
+#   cmiw enroll --relay URL --provider ID [--label NAME]   # once per consumer
+#   cmiw request-github-token --owner O --repo R [--perm k=v]... [--reason ...]
+#   cmiw git-credential get                                # git credential helper
 #
 # Enrollment agrees a secret (PSK) with the provider via X25519 — it is never sent
-# over the relay — and stores {wiId, psk, relay} in $PARANOIAC_HOME/identity.json
-# (default ~/.config/paranoiac, mode 0600). PARANOIAC_WI_ID / PARANOIAC_PSK /
+# over the relay — and stores {consumerId, psk, relay} in $PARANOIAC_HOME/identity.json
+# (default ~/.config/paranoiac, mode 0600). PARANOIAC_CONSUMER_ID / PARANOIAC_PSK /
 # PARANOIAC_WORKER_URL override the file (used by tests).
 #
 # Dependencies: bash, openssl (>= 3.0), curl, jq, xxd.
@@ -21,12 +21,12 @@
 #   enroll:   PSK = HKDF-SHA256(X25519(c_priv, P_pub), info = "paranoiac/v1/enroll-psk\n<enrollId>\n<C_pub>\n<P_pub>")
 #             fingerprint = hex(SHA-256(raw pubkey)[0:8]) grouped by 4
 #             provider id = b64url(SHA-256(raw P_pub)[0:16])   (checked against --provider)
-#             confirm     = HMAC(k_auth, "paranoiac/v1/enroll-confirm.<enrollId>.<wiId>")
+#             confirm     = HMAC(k_auth, "paranoiac/v1/enroll-confirm.<enrollId>.<consumerId>")
 #   k_auth = HKDF-SHA256(psk, "paranoiac/v1/request-hmac")
 #   k_enc  = HKDF-SHA256(psk, "paranoiac/v1/response-enc")
 #   k_mac  = HKDF-SHA256(psk, "paranoiac/v1/response-mac")
 #   request:  payload = base64url(json(body)); mac = HMAC(k_auth, payload)
-#   response: tag = HMAC(k_mac, "${iv}.${ciphertext}.${requestId}.${wiId}")
+#   response: tag = HMAC(k_mac, "${iv}.${ciphertext}.${requestId}.${consumerId}")
 #             plaintext = AES-256-CBC-decrypt(k_enc, iv, ciphertext)
 set -euo pipefail
 
@@ -36,7 +36,7 @@ IDENTITY_FILE="$STATE_DIR/identity.json"
 POLL_INTERVAL="${PARANOIAC_POLL_INTERVAL:-2}"
 POLL_TIMEOUT="${PARANOIAC_POLL_TIMEOUT:-300}"   # 5 min, matches the relay window
 
-die() { echo "paranoiac: $*" >&2; exit 1; }
+die() { echo "cmiw: $*" >&2; exit 1; }
 
 for bin in openssl curl jq xxd; do
   command -v "$bin" >/dev/null 2>&1 || die "missing dependency: $bin"
@@ -72,18 +72,18 @@ uuid_v4() {
 }
 
 # ---- identity --------------------------------------------------------------
-WI_ID="${PARANOIAC_WI_ID:-}"
+CONSUMER_ID="${PARANOIAC_CONSUMER_ID:-}"
 PSK="${PARANOIAC_PSK:-}"                 # base64url-encoded 32-byte secret
 WORKER_URL="${PARANOIAC_WORKER_URL:-}"
 
 load_identity() {
-  if { [ -z "$WI_ID" ] || [ -z "$PSK" ] || [ -z "$WORKER_URL" ]; } && [ -r "$IDENTITY_FILE" ]; then
-    [ -n "$WI_ID" ] || WI_ID="$(jq -r '.wiId // empty' "$IDENTITY_FILE")"
+  if { [ -z "$CONSUMER_ID" ] || [ -z "$PSK" ] || [ -z "$WORKER_URL" ]; } && [ -r "$IDENTITY_FILE" ]; then
+    [ -n "$CONSUMER_ID" ] || CONSUMER_ID="$(jq -r '.consumerId // empty' "$IDENTITY_FILE")"
     [ -n "$PSK" ] || PSK="$(jq -r '.psk // empty' "$IDENTITY_FILE")"
     [ -n "$WORKER_URL" ] || WORKER_URL="$(jq -r '.relay // empty' "$IDENTITY_FILE")"
   fi
-  if [ -z "$WI_ID" ] || [ -z "$PSK" ] || [ -z "$WORKER_URL" ]; then
-    die "not enrolled. Run: paranoiac enroll --relay URL --provider ID  (identity file: $IDENTITY_FILE)"
+  if [ -z "$CONSUMER_ID" ] || [ -z "$PSK" ] || [ -z "$WORKER_URL" ]; then
+    die "not enrolled. Run: cmiw enroll --relay URL --provider ID  (identity file: $IDENTITY_FILE)"
   fi
   WORKER_URL="${WORKER_URL%/}"
   PSK_HEX="$(b64url_to_hex "$PSK")"
@@ -105,7 +105,7 @@ cmd_enroll() {
       *) die "unknown flag: $1" ;;
     esac
   done
-  [ -n "$relay" ] && [ -n "$provider" ] || die "usage: paranoiac enroll --relay URL --provider ID [--label NAME] [--force]"
+  [ -n "$relay" ] && [ -n "$provider" ] || die "usage: cmiw enroll --relay URL --provider ID [--label NAME] [--force]"
   relay="${relay%/}"
   label="${label:-$(whoami)@$(hostname)}"
   if [ -e "$IDENTITY_FILE" ] && [ "$force" -ne 1 ]; then
@@ -138,17 +138,17 @@ cmd_enroll() {
       '{providerId:$p,enrollId:$e,label:$l,publicKey:$k}')" >/dev/null \
     || die "failed to submit enrollment"
 
-  echo "paranoiac: enrollment submitted as \"$label\"." >&2
-  echo "paranoiac: fingerprint  $fp" >&2
-  echo "paranoiac: approve it on the provider ONLY if it shows this same fingerprint. Waiting…" >&2
+  echo "cmiw: enrollment submitted as \"$label\"." >&2
+  echo "cmiw: fingerprint  $fp" >&2
+  echo "cmiw: approve it on the provider ONLY if it shows this same fingerprint. Waiting…" >&2
 
   # 3. Wait for the provider's decision.
-  local waited=0 resp status wi_id confirm
+  local waited=0 resp status consumer_id confirm
   while :; do
     resp="$(curl -fsS "$relay/enroll/response?providerId=$provider&enrollId=$enroll_id" || true)"
     status="$(printf %s "$resp" | jq -r '.status // "pending"' 2>/dev/null || echo pending)"
     case "$status" in
-      approved) wi_id="$(printf %s "$resp" | jq -r '.wiId')"; confirm="$(printf %s "$resp" | jq -r '.confirm')"; break ;;
+      approved) consumer_id="$(printf %s "$resp" | jq -r '.consumerId')"; confirm="$(printf %s "$resp" | jq -r '.confirm')"; break ;;
       denied) die "enrollment denied by the provider" ;;
     esac
     waited=$(( waited + POLL_INTERVAL ))
@@ -166,16 +166,16 @@ cmd_enroll() {
 
   PSK_HEX="$psk_hex"
   local expected
-  expected="$(printf %s "paranoiac/v1/enroll-confirm.${enroll_id}.${wi_id}" | hmac "$(hkdf paranoiac/v1/request-hmac)")"
+  expected="$(printf %s "paranoiac/v1/enroll-confirm.${enroll_id}.${consumer_id}" | hmac "$(hkdf paranoiac/v1/request-hmac)")"
   [ "$expected" = "$confirm" ] || die "enrollment confirmation mismatch — not storing an identity"
 
   mkdir -p "$STATE_DIR"
   ( umask 077
-    jq -n --arg wi "$wi_id" --arg psk "$(hex_to_b64url "$psk_hex")" --arg relay "$relay" --arg prov "$provider" --arg label "$label" \
-      '{wiId:$wi,psk:$psk,relay:$relay,providerId:$prov,label:$label}' > "$IDENTITY_FILE.tmp"
+    jq -n --arg cid "$consumer_id" --arg psk "$(hex_to_b64url "$psk_hex")" --arg relay "$relay" --arg prov "$provider" --arg label "$label" \
+      '{consumerId:$cid,psk:$psk,relay:$relay,providerId:$prov,label:$label}' > "$IDENTITY_FILE.tmp"
     mv "$IDENTITY_FILE.tmp" "$IDENTITY_FILE" )
   chmod 600 "$IDENTITY_FILE"
-  echo "paranoiac: enrolled as $wi_id (identity saved to $IDENTITY_FILE)" >&2
+  echo "cmiw: enrolled as $consumer_id (identity saved to $IDENTITY_FILE)" >&2
 }
 
 # ---- token requests --------------------------------------------------------
@@ -195,9 +195,9 @@ request_github_token() {
   else
     scope="$(jq -cn --arg o "$owner" --arg r "$repo" '{provider:"github-app",owner:$o,repo:$r}')"
   fi
-  body="$(jq -cn --arg wi "$WI_ID" --arg rid "$request_id" --argjson iat "$issued_at" \
+  body="$(jq -cn --arg cid "$CONSUMER_ID" --arg rid "$request_id" --argjson iat "$issued_at" \
     --arg reason "$reason" --argjson scope "$scope" \
-    '{wiId:$wi,requestId:$rid,issuedAt:$iat,scope:$scope} + (if $reason=="" then {} else {reason:$reason} end)')"
+    '{consumerId:$cid,requestId:$rid,issuedAt:$iat,scope:$scope} + (if $reason=="" then {} else {reason:$reason} end)')"
 
   payload="$(printf %s "$body" | b64url_enc)"
   mac="$(printf %s "$payload" | hmac "$(hkdf paranoiac/v1/request-hmac)")"
@@ -206,7 +206,7 @@ request_github_token() {
     -d "$(jq -cn --arg p "$payload" --arg m "$mac" '{payload:$p,mac:$m}')" >/dev/null \
     || die "failed to submit request"
 
-  echo "paranoiac: request $request_id submitted; awaiting approval…" >&2
+  echo "cmiw: request $request_id submitted; awaiting approval…" >&2
   poll_response "$request_id"
 }
 
@@ -225,17 +225,17 @@ cmd_request_github_token() {
       *) die "unknown flag: $1" ;;
     esac
   done
-  [ -n "$owner" ] && [ -n "$repo" ] || die "usage: paranoiac request-github-token --owner O --repo R [--perm k=v]... [--reason ...]"
+  [ -n "$owner" ] && [ -n "$repo" ] || die "usage: cmiw request-github-token --owner O --repo R [--perm k=v]... [--reason ...]"
 
   request_github_token "$owner" "$repo" "$reason" "$perms"
   printf '%s\n' "$TOKEN"   # stdout: just the token, for piping into git/gh
-  echo "paranoiac: token expires at $EXPIRES_AT" >&2
+  echo "cmiw: token expires at $EXPIRES_AT" >&2
 }
 
 poll_response() {
   local request_id="$1" waited=0 resp status
   while :; do
-    resp="$(curl -fsS "$WORKER_URL/response?wiId=$WI_ID&requestId=$request_id" || true)"
+    resp="$(curl -fsS "$WORKER_URL/response?consumerId=$CONSUMER_ID&requestId=$request_id" || true)"
     status="$(printf %s "$resp" | jq -r '.status // "pending"' 2>/dev/null || echo pending)"
     case "$status" in
       issued)  decrypt_response "$request_id" "$resp"; return ;;
@@ -257,7 +257,7 @@ decrypt_response() {
   ct="$(printf %s "$resp" | jq -r '.response.ciphertext')"
   tag="$(printf %s "$resp" | jq -r '.response.tag')"
 
-  tag_input="${iv}.${ct}.${request_id}.${WI_ID}"
+  tag_input="${iv}.${ct}.${request_id}.${CONSUMER_ID}"
   expected="$(printf %s "$tag_input" | hmac "$(hkdf paranoiac/v1/response-mac)")"
   [ "$expected" = "$tag" ] || die "response tag mismatch — refusing to decrypt"
 
@@ -321,21 +321,21 @@ cmd_git_credential() {
 
 usage() {
   cat >&2 <<'USAGE'
-paranoiac — get short-lived, scoped GitHub tokens from a key-provider
+cmiw — get short-lived, scoped GitHub tokens from a key-provider
 
-  paranoiac enroll --relay URL --provider ID [--label NAME] [--force]
+  cmiw enroll --relay URL --provider ID [--label NAME] [--force]
       Once per machine. Prints a fingerprint: approve on the provider only if it matches.
 
-  paranoiac request-github-token --owner OWNER --repo REPO \
+  cmiw request-github-token --owner OWNER --repo REPO \
       [--perm contents=read]... [--reason "why"]
       Prints the token to stdout. Example:
-        TOKEN=$(paranoiac request-github-token --owner acme --repo widgets)
+        TOKEN=$(cmiw request-github-token --owner acme --repo widgets)
 
-  paranoiac git-credential get
+  cmiw git-credential get
       git credential helper. Setup:
         git config --global credential.https://github.com.useHttpPath true
         git config --global credential.https://github.com.helper 'cache --timeout=3000'
-        git config --global --add credential.https://github.com.helper '!paranoiac git-credential'
+        git config --global --add credential.https://github.com.helper '!cmiw git-credential'
       (PARANOIAC_PERMS=contents=write to ask for more than read.)
 USAGE
 }

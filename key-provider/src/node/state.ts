@@ -9,7 +9,7 @@ import {
 } from "../index";
 
 const consumerSchema = z.object({
-  wiId: z.string(),
+  consumerId: z.string(),
   psk: z.string(),
   label: z.string(),
   enrolledAt: z.string().optional(),
@@ -25,7 +25,7 @@ const stateSchema = z.object({
   /** Long-term X25519 identity (consumers pin `providerId` = hash of `publicKey`). */
   publicKey: z.string(),
   privateKey: z.string(),
-  wis: z.array(consumerSchema).default([]),
+  consumers: z.array(consumerSchema).default([]),
 });
 
 export type State = z.infer<typeof stateSchema>;
@@ -74,7 +74,7 @@ export async function ensureRegistered(
     pullToken,
     publicKey: identity.publicKey,
     privateKey: identity.privateKey,
-    wis: [],
+    consumers: [],
   };
   store.save(state);
   return { state, created: true };

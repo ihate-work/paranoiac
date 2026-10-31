@@ -5,12 +5,12 @@ import {
   type SignedTokenRequest,
   type TokenRequestBody,
 } from "@paranoiac/shared";
-import { deriveWiKeys, sealResponse, verifyRequestMac } from "./crypto";
+import { deriveConsumerKeys, sealResponse, verifyRequestMac } from "./crypto";
 import type { ProviderRegistry } from "./provider";
 
 /** A consumer this provider has enrolled. */
 export interface ConsumerRecord {
-  wiId: string;
+  consumerId: string;
   psk: string; // base64url, 32 bytes
   label: string;
   enrolledAt?: string;
@@ -20,7 +20,7 @@ export interface ConsumerRecord {
 export interface VerifiedRequest {
   signed: SignedTokenRequest;
   body: TokenRequestBody;
-  wi: ConsumerRecord;
+  consumer: ConsumerRecord;
   observedIp?: string;
   receivedAt: number;
 }
@@ -37,7 +37,7 @@ export type Verification = { ok: true; request: VerifiedRequest } | { ok: false;
  */
 export async function verifyPending(
   p: PendingRequest,
-  wis: ConsumerRecord[],
+  consumers: ConsumerRecord[],
   nowS = Math.floor(Date.now() / 1000),
 ): Promise<Verification> {
   let body: TokenRequestBody;
@@ -46,19 +46,19 @@ export async function verifyPending(
   } catch {
     return { ok: false, reason: "undecodable payload" };
   }
-  const wi = wis.find((w) => w.wiId === body.wiId);
-  if (!wi) return { ok: false, reason: `unknown consumer ${body.wiId}` };
+  const consumer = consumers.find((w) => w.consumerId === body.consumerId);
+  if (!consumer) return { ok: false, reason: `unknown consumer ${body.consumerId}` };
 
-  const keys = await deriveWiKeys(wi.psk);
+  const keys = await deriveConsumerKeys(consumer.psk);
   if (!(await verifyRequestMac(keys.kAuth, p.signed.payload, p.signed.mac))) {
-    return { ok: false, reason: `bad MAC from ${wi.label}` };
+    return { ok: false, reason: `bad MAC from ${consumer.label}` };
   }
   if (body.issuedAt < nowS - PAST_S || body.issuedAt > nowS + FUTURE_S) {
-    return { ok: false, reason: `stale request from ${wi.label}` };
+    return { ok: false, reason: `stale request from ${consumer.label}` };
   }
   return {
     ok: true,
-    request: { signed: p.signed, body, wi, observedIp: p.observedIp, receivedAt: p.receivedAt },
+    request: { signed: p.signed, body, consumer, observedIp: p.observedIp, receivedAt: p.receivedAt },
   };
 }
 
@@ -71,28 +71,28 @@ export async function approve(
   req: VerifiedRequest,
   providers: ProviderRegistry,
 ): Promise<RequestOutcome> {
-  const { body, wi } = req;
+  const { body, consumer } = req;
   try {
     const provider = providers[body.scope.provider];
     if (!provider) throw new Error(`provider not configured: ${body.scope.provider}`);
     const { token, expiresAt } = await provider.mint(body.scope);
-    const keys = await deriveWiKeys(wi.psk);
+    const keys = await deriveConsumerKeys(consumer.psk);
     const response = await sealResponse(
       keys,
       { token, expiresAt, requestId: body.requestId },
       body.requestId,
-      body.wiId,
+      body.consumerId,
     );
-    return { status: "issued", wiId: body.wiId, requestId: body.requestId, response };
+    return { status: "issued", consumerId: body.consumerId, requestId: body.requestId, response };
   } catch (err) {
     return errorOutcome(req, err instanceof Error ? err.message : String(err));
   }
 }
 
 export function deny(req: VerifiedRequest): RequestOutcome {
-  return { status: "denied", wiId: req.body.wiId, requestId: req.body.requestId };
+  return { status: "denied", consumerId: req.body.consumerId, requestId: req.body.requestId };
 }
 
 export function errorOutcome(req: VerifiedRequest, detail: string): RequestOutcome {
-  return { status: "error", wiId: req.body.wiId, requestId: req.body.requestId, detail };
+  return { status: "error", consumerId: req.body.consumerId, requestId: req.body.requestId, detail };
 }

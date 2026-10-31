@@ -2,7 +2,7 @@
  * Full-stack check of the cross-language contract. Real pieces:
  *   - W: the actual Hono app on a real local D1 (miniflare), real migration
  *   - provider: the real Daemon (long-polling W), real state/config files
- *   - consumer: the actual bash `cli/paranoiac` (openssl X25519/HKDF/HMAC/CBC)
+ *   - consumer: the actual bash `key-consumer/cmiw` (openssl X25519/HKDF/HMAC/CBC)
  * Fake piece: GitHub — but one that verifies the RS256 app-JWT signature.
  * This replaces the old mock-broker round-trip (`make test-cli`).
  */
@@ -22,7 +22,7 @@ import { ConfigSource, Daemon, ensureRegistered, type Item, StateStore } from ".
 import { fakeGithub, genRsa } from "./helpers";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const CLI = join(here, "../../cli/paranoiac");
+const CLI = join(here, "../../key-consumer/cmiw");
 
 const closers: Array<() => unknown> = [];
 afterAll(async () => {
@@ -215,7 +215,7 @@ test(
 
     const identity = JSON.parse(readFileSync(join(t.home, "identity.json"), "utf8"));
     expect(statSync(join(t.home, "identity.json")).mode & 0o777).toBe(0o600);
-    const mine = t.daemon.consumers.find((w) => w.wiId === identity.wiId);
+    const mine = t.daemon.consumers.find((w) => w.consumerId === identity.consumerId);
     expect(mine).toBeTruthy();
     expect(identity.psk).toBe(mine!.psk); // X25519 + HKDF interop: bash openssl == WebCrypto
     expect(identity.relay).toBe(t.relayUrl);
@@ -447,7 +447,7 @@ test(
     const id = JSON.parse(readFileSync(join(t.home, "identity.json"), "utf8"));
     const wrong = Buffer.alloc(32, 7).toString("base64url");
     const r = await runCli(["request-github-token", "--owner", "acme", "--repo", "widgets"], {
-      PARANOIAC_WI_ID: id.wiId,
+      PARANOIAC_CONSUMER_ID: id.consumerId,
       PARANOIAC_PSK: wrong,
       PARANOIAC_WORKER_URL: t.relayUrl,
       PARANOIAC_POLL_TIMEOUT: "3",
@@ -468,7 +468,7 @@ test("audit: the relay recorded issued / denied / error outcomes with scope but 
 });
 
 test("revoke: the consumer can no longer even submit requests", async () => {
-  await t.daemon.revokeWi("devbox");
+  await t.daemon.revokeConsumer("devbox");
   const r = await runCli(["request-github-token", "--owner", "acme", "--repo", "widgets"], t.env)
     .done;
   expect(r.code).toBe(1);
@@ -480,5 +480,5 @@ test("not enrolled: a clear error pointing at `enroll`", async () => {
     PARANOIAC_HOME: join(t.home, "empty"),
   }).done;
   expect(r.code).toBe(1);
-  expect(r.stderr).toMatch(/not enrolled.*paranoiac enroll/);
+  expect(r.stderr).toMatch(/not enrolled.*cmiw enroll/);
 });

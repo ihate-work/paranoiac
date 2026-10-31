@@ -8,7 +8,7 @@ const HELP = `commands:
   approve <n> | a <n>    approve (enrollment: only after comparing the fingerprint!)
   deny <n>    | d <n>    deny
   mode [auto|manual]     show or switch mode (auto = policy decides; manual = you do)
-  wi                     enrolled consumers;   wi revoke <wiId|label>
+  consumer               enrolled consumers;   consumer revoke <consumerId|label>
   audit [n]              recent outcomes recorded by the relay
   policy                 the current policy rules
   info                   provider id + how to enroll a consumer
@@ -26,7 +26,7 @@ export function describeItem(item: Item): string {
     }`;
   }
   const r = item.request;
-  return `#${item.n} request  "${r.wi.label}"  ${item.description}  policy:${item.advice.action}  ${
+  return `#${item.n} request  "${r.consumer.label}"  ${item.description}  policy:${item.advice.action}  ${
     ago(r.receivedAt)
   }`;
 }
@@ -44,7 +44,7 @@ function detail(item: Item): string {
   const r = item.request;
   return [
     `#${item.n} token request`,
-    `  consumer     "${r.wi.label}" (${r.wi.wiId})`,
+    `  consumer     "${r.consumer.label}" (${r.consumer.consumerId})`,
     `  scope        ${item.description}`,
     `  reason       ${r.body.reason ?? "(none given)"}`,
     `  policy       ${item.advice.action} — ${item.advice.reason}`,
@@ -170,16 +170,16 @@ export class Repl {
         out(`mode: ${this.daemon.mode}`);
         return true;
       }
-      case "wi": {
+      case "consumer": {
         if (args[0] === "revoke") {
-          if (!args[1]) throw new Error("usage: wi revoke <wiId|label>");
-          out(await this.daemon.revokeWi(args[1]));
+          if (!args[1]) throw new Error("usage: consumer revoke <consumerId|label>");
+          out(await this.daemon.revokeConsumer(args[1]));
           return true;
         }
-        const wis = this.daemon.consumers;
+        const consumers = this.daemon.consumers;
         out(
-          wis.length
-            ? wis.map((w) => `${w.wiId}  "${w.label}"  enrolled ${w.enrolledAt ?? "?"}`).join("\n")
+          consumers.length
+            ? consumers.map((w) => `${w.consumerId}  "${w.label}"  enrolled ${w.enrolledAt ?? "?"}`).join("\n")
             : "(no consumers enrolled)",
         );
         return true;
@@ -190,7 +190,7 @@ export class Repl {
           rows.length
             ? rows.map((r) =>
               `${r.createdAt}  ${r.outcome.padEnd(6)} "${
-                r.label ?? r.wiId
+                r.label ?? r.consumerId
               }"  ${r.scope.provider} ${r.scope.owner}/${r.scope.repo}${
                 r.detail ? `  ${r.detail}` : ""
               }`
@@ -207,7 +207,7 @@ export class Repl {
       case "info":
         out(
           `provider id: ${this.daemon.providerId}\nrelay:       ${this.daemon.relayUrl}\n`
-            + `enroll a consumer:\n  paranoiac enroll --relay ${this.daemon.relayUrl} --provider ${this.daemon.providerId} --label NAME`,
+            + `enroll a consumer:\n  cmiw enroll --relay ${this.daemon.relayUrl} --provider ${this.daemon.providerId} --label NAME`,
         );
         return true;
       default:

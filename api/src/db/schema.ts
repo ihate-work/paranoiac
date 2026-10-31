@@ -24,8 +24,8 @@ export const providers = sqliteTable("providers", {
 });
 
 /** A consumer (WI) a provider has accepted. Created when an enrollment is approved. */
-export const wiRegistrations = sqliteTable("wi_registrations", {
-  wiId: text("wi_id").primaryKey(),
+export const consumerRegistrations = sqliteTable("consumer_registrations", {
+  consumerId: text("consumer_id").primaryKey(),
   providerId: text("provider_id").notNull(),
   label: text("label").notNull(),
   createdAt: text("created_at").notNull().default(sql`(current_timestamp)`),
@@ -44,14 +44,14 @@ export const enrollments = sqliteTable("enrollments", {
   /** Unix seconds; entries older than the enrollment TTL are pruned. */
   receivedAt: integer("received_at").notNull(),
   status: text("status", { enum: ["pending", "approved", "denied"] }).notNull().default("pending"),
-  wiId: text("wi_id"),
+  consumerId: text("consumer_id"),
   confirm: text("confirm"),
 });
 
 /** A WI request awaiting the provider's decision. Body is HMAC-signed (W cannot forge it). */
 export const pendingRequests = sqliteTable("pending_requests", {
   requestId: text("request_id").primaryKey(),
-  wiId: text("wi_id").notNull(),
+  consumerId: text("consumer_id").notNull(),
   /** JSON `TokenRequestBody`. W reads scope metadata for routing/audit only. */
   body: text("body").notNull(),
   mac: text("mac").notNull(),
@@ -63,7 +63,7 @@ export const pendingRequests = sqliteTable("pending_requests", {
 /** H's outcome for a request; the WI polls for it. Ciphertext is opaque to W. */
 export const responses = sqliteTable("responses", {
   requestId: text("request_id").primaryKey(),
-  wiId: text("wi_id").notNull(),
+  consumerId: text("consumer_id").notNull(),
   /** JSON `RequestOutcome` (issued carries an AES-GCM box; denied/error do not). */
   outcome: text("outcome").notNull(),
   createdAt: integer("created_at").notNull(),
@@ -73,7 +73,7 @@ export const responses = sqliteTable("responses", {
 export const auditLog = sqliteTable("audit_log", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   createdAt: text("created_at").notNull().default(sql`(current_timestamp)`),
-  wiId: text("wi_id").notNull(),
+  consumerId: text("consumer_id").notNull(),
   label: text("label"),
   requestId: text("request_id"),
   /** JSON snapshot of the requested scope (owner/repo/permissions). */
@@ -84,7 +84,7 @@ export const auditLog = sqliteTable("audit_log", {
 });
 
 export type Provider = typeof providers.$inferSelect;
-export type WiRegistration = typeof wiRegistrations.$inferSelect;
+export type ConsumerRegistration = typeof consumerRegistrations.$inferSelect;
 export type Enrollment = typeof enrollments.$inferSelect;
 export type PendingRequestRow = typeof pendingRequests.$inferSelect;
 export type ResponseRow = typeof responses.$inferSelect;

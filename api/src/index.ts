@@ -6,7 +6,7 @@ import {
   providerRegistrationSchema,
   requestOutcomeSchema,
   signedTokenRequestSchema,
-  wiDeregistrationSchema,
+  consumerDeregistrationSchema,
 } from "@paranoiac/shared";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
@@ -18,7 +18,7 @@ import {
   pendingRequests,
   providers,
   responses,
-  wiRegistrations,
+  consumerRegistrations,
 } from "./db/schema";
 import { sendTickle } from "./push";
 
@@ -32,11 +32,11 @@ import { sendTickle } from "./push";
  *   consumer → POST /enroll             (ask a provider to accept it)
  *   consumer → GET  /enroll/response    (poll the decision; enrollId is the capability)
  *   provider → GET  /pending?wait=N     (aggregate long-poll: requests + enrollments)
- *   provider → POST /enroll/decision    (approve registers the wiId under the provider)
+ *   provider → POST /enroll/decision    (approve registers the consumerId under the provider)
  *   consumer → POST /request            (HMAC-signed; W can't forge or read secrets)
  *   provider → POST /outcome            (ciphertext is opaque to W)
  *   consumer → GET  /response           (capability via unguessable requestId)
- *   provider → POST /wi/revoke, GET /audit
+ *   provider → POST /consumer/revoke, GET /audit
  */
 
 /** Requests/responses older than this (seconds) are pruned and rejected. */
@@ -68,10 +68,10 @@ async function authProvider(c: { env: Env; req: { header(n: string): string | un
     ?? null;
 }
 
-/** The consumer registration for `wiId`, only if it belongs to `providerId`. */
-async function ownedWi(db: ReturnType<typeof drizzle>, wiId: string, providerId: string) {
+/** The consumer registration for `consumerId`, only if it belongs to `providerId`. */
+async function ownedWi(db: ReturnType<typeof drizzle>, consumerId: string, providerId: string) {
   const reg =
-    (await db.select().from(wiRegistrations).where(eq(wiRegistrations.wiId, wiId)).limit(1))[0];
+    (await db.select().from(consumerRegistrations).where(eq(consumerRegistrations.consumerId, consumerId)).limit(1))[0];
   return reg && reg.providerId === providerId ? reg : null;
 }
 
@@ -172,7 +172,7 @@ app.get("/enroll/response", async (c) => {
     return c.json({ status: "pending" }, 202);
   }
   if (row.status === "denied") return c.json({ status: "denied" });
-  return c.json({ status: "approved", wiId: row.wiId, confirm: row.confirm });
+  return c.json({ status: "approved", consumerId: row.consumerId, confirm: row.confirm });
 });
 
 app.post("/enroll/decision", async (c) => {
@@ -205,36 +205,36 @@ app.post("/enroll/decision", async (c) => {
   }
 
   const taken =
-    (await db.select().from(wiRegistrations).where(eq(wiRegistrations.wiId, d.wiId)).limit(1))[0];
-  if (taken) return c.json({ error: "wiId already in use" }, 409);
-  await db.insert(wiRegistrations).values({
-    wiId: d.wiId,
+    (await db.select().from(consumerRegistrations).where(eq(consumerRegistrations.consumerId, d.consumerId)).limit(1))[0];
+  if (taken) return c.json({ error: "consumerId already in use" }, 409);
+  await db.insert(consumerRegistrations).values({
+    consumerId: d.consumerId,
     providerId: provider.providerId,
     label: row.label,
   });
   await db
     .update(enrollments)
-    .set({ status: "approved", wiId: d.wiId, confirm: d.confirm })
+    .set({ status: "approved", consumerId: d.consumerId, confirm: d.confirm })
     .where(eq(enrollments.enrollId, d.enrollId));
   return c.json({ ok: true });
 });
 
-app.post("/wi/revoke", async (c) => {
+app.post("/consumer/revoke", async (c) => {
   const provider = await authProvider(c);
   if (!provider) return c.json({ error: "Unauthorized" }, 401);
-  const parsed = wiDeregistrationSchema.safeParse(await c.req.json().catch(() => null));
+  const parsed = consumerDeregistrationSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: "Invalid request" }, 400);
-  const { wiId } = parsed.data;
+  const { consumerId } = parsed.data;
 
   const db = drizzle(c.env.DB);
-  if (!(await ownedWi(db, wiId, provider.providerId))) {
+  if (!(await ownedWi(db, consumerId, provider.providerId))) {
     return c.json({ error: "Unknown workload identity" }, 404);
   }
   await db
-    .update(wiRegistrations)
+    .update(consumerRegistrations)
     .set({ revokedAt: new Date().toISOString() })
-    .where(eq(wiRegistrations.wiId, wiId));
-  await db.delete(pendingRequests).where(eq(pendingRequests.wiId, wiId));
+    .where(eq(consumerRegistrations.consumerId, consumerId));
+  await db.delete(pendingRequests).where(eq(pendingRequests.consumerId, consumerId));
   return c.json({ ok: true });
 });
 
@@ -248,7 +248,7 @@ app.post("/request", async (c) => {
   const { payload, mac } = parsed.data;
 
   // Decode the signed payload to read routing/scope metadata (W never verifies
-  // the MAC — the provider does — but it needs wiId/requestId/issuedAt to route).
+  // the MAC — the provider does — but it needs consumerId/requestId/issuedAt to route).
   let body;
   try {
     body = decodeRequestPayload(payload);
@@ -264,7 +264,7 @@ app.post("/request", async (c) => {
 
   const db = drizzle(c.env.DB);
   const reg =
-    (await db.select().from(wiRegistrations).where(eq(wiRegistrations.wiId, body.wiId)).limit(1))[
+    (await db.select().from(consumerRegistrations).where(eq(consumerRegistrations.consumerId, body.consumerId)).limit(1))[
       0
     ];
   if (!reg || reg.revokedAt) return c.json({ error: "Unknown or revoked workload identity" }, 404);
@@ -275,7 +275,7 @@ app.post("/request", async (c) => {
     .insert(pendingRequests)
     .values({
       requestId: body.requestId,
-      wiId: body.wiId,
+      consumerId: body.consumerId,
       body: payload,
       mac,
       observedIp,
@@ -308,12 +308,12 @@ app.get("/pending", async (c) => {
     await db.delete(enrollments).where(lt(enrollments.receivedAt, t - ENROLL_TTL_S));
 
     const mine = await db
-      .select({ wiId: wiRegistrations.wiId })
-      .from(wiRegistrations)
-      .where(eq(wiRegistrations.providerId, provider.providerId));
-    const wiIds = mine.map((r) => r.wiId);
-    const reqRows = wiIds.length
-      ? await db.select().from(pendingRequests).where(inArray(pendingRequests.wiId, wiIds))
+      .select({ consumerId: consumerRegistrations.consumerId })
+      .from(consumerRegistrations)
+      .where(eq(consumerRegistrations.providerId, provider.providerId));
+    const consumerIds = mine.map((r) => r.consumerId);
+    const reqRows = consumerIds.length
+      ? await db.select().from(pendingRequests).where(inArray(pendingRequests.consumerId, consumerIds))
       : [];
     const enrollRows = await db
       .select()
@@ -352,7 +352,7 @@ app.post("/outcome", async (c) => {
   const outcome = parsed.data;
 
   const db = drizzle(c.env.DB);
-  const reg = await ownedWi(db, outcome.wiId, provider.providerId);
+  const reg = await ownedWi(db, outcome.consumerId, provider.providerId);
   if (!reg) return c.json({ error: "Unauthorized" }, 401);
 
   const pending = (
@@ -365,7 +365,7 @@ app.post("/outcome", async (c) => {
     .insert(responses)
     .values({
       requestId: outcome.requestId,
-      wiId: outcome.wiId,
+      consumerId: outcome.consumerId,
       outcome: JSON.stringify(outcome),
       createdAt: nowS(),
     })
@@ -381,7 +381,7 @@ app.post("/outcome", async (c) => {
     // leave scope as {} if the stored payload is somehow undecodable
   }
   await db.insert(auditLog).values({
-    wiId: outcome.wiId,
+    consumerId: outcome.consumerId,
     label: reg.label,
     requestId: outcome.requestId,
     scope: JSON.stringify(scope),
@@ -399,15 +399,15 @@ app.post("/outcome", async (c) => {
 /* ------------------------------ WI polls -------------------------------- */
 
 app.get("/response", async (c) => {
-  const wiId = c.req.query("wiId");
+  const consumerId = c.req.query("consumerId");
   const requestId = c.req.query("requestId");
-  if (!wiId || !requestId) return c.json({ error: "wiId and requestId required" }, 400);
+  if (!consumerId || !requestId) return c.json({ error: "consumerId and requestId required" }, 400);
 
   const db = drizzle(c.env.DB);
   await db.delete(responses).where(lt(responses.createdAt, nowS() - FRESHNESS_WINDOW_S));
   const row = (
     await db.select().from(responses).where(
-      and(eq(responses.requestId, requestId), eq(responses.wiId, wiId)),
+      and(eq(responses.requestId, requestId), eq(responses.consumerId, consumerId)),
     ).limit(1)
   )[0];
 
@@ -429,29 +429,29 @@ app.get("/audit", async (c) => {
   if (!provider) return c.json({ error: "Unauthorized" }, 401);
 
   const limit = Math.min(Number(c.req.query("limit") ?? 20), 100);
-  const wiId = c.req.query("wiId");
+  const consumerId = c.req.query("consumerId");
   const db = drizzle(c.env.DB);
 
-  let wiIds: string[];
-  if (wiId) {
-    if (!(await ownedWi(db, wiId, provider.providerId))) {
+  let consumerIds: string[];
+  if (consumerId) {
+    if (!(await ownedWi(db, consumerId, provider.providerId))) {
       return c.json({ error: "Unknown workload identity" }, 404);
     }
-    wiIds = [wiId];
+    consumerIds = [consumerId];
   } else {
-    wiIds = (
+    consumerIds = (
       await db
-        .select({ wiId: wiRegistrations.wiId })
-        .from(wiRegistrations)
-        .where(eq(wiRegistrations.providerId, provider.providerId))
-    ).map((r) => r.wiId);
+        .select({ consumerId: consumerRegistrations.consumerId })
+        .from(consumerRegistrations)
+        .where(eq(consumerRegistrations.providerId, provider.providerId))
+    ).map((r) => r.consumerId);
   }
-  if (!wiIds.length) return c.json([]);
+  if (!consumerIds.length) return c.json([]);
 
   const rows = await db
     .select()
     .from(auditLog)
-    .where(inArray(auditLog.wiId, wiIds))
+    .where(inArray(auditLog.consumerId, consumerIds))
     .orderBy(desc(auditLog.id))
     .limit(limit);
 

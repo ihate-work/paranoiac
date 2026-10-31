@@ -4,13 +4,13 @@ import { z } from "zod";
  * paranoiac relay protocol (v0.1 + the v0.2 provider/enrollment additions).
  *
  * v0.2 (doc/milestone-v0.2-key-provider.md) generalises H into a *key-provider*
- * (webui or headless daemon) and WI into a *key-consumer*. Wire names (`wiId`)
+ * (webui or headless daemon) and WI into a *key-consumer*. Wire names (`consumerId`)
  * are unchanged. Three actors (see doc/milestone-v0.1.md):
  *   - H  : handheld webui/PWA. Holds the PRF-encrypted vault (PEM + per-WI PSKs),
  *          approves requests, signs the app-JWT, mints at GitHub, encrypts the
  *          token to the WI's PSK.
  *   - WI : workload identity. A generated bash `paranoiac` script holding
- *          {wi_id, psk}. Signs requests (HMAC) and decrypts responses (AES-GCM).
+ *          {consumer_id, psk}. Signs requests (HMAC) and decrypts responses (AES-GCM).
  *   - W  : the Worker. A *blind* relay + metadata audit. Never sees the PEM,
  *          app-JWT, PSK, or plaintext token — only the schemas below.
  *
@@ -23,7 +23,7 @@ import { z } from "zod";
  * ------------------------------------------------------------------ */
 
 /** Opaque WI identifier (url-safe random string). Non-secret; W routes by it. */
-export const wiIdSchema = z.string().min(8).max(128);
+export const consumerIdSchema = z.string().min(8).max(128);
 
 /** Per-request correlation id (uuid). NOT enforced single-use (see fork B). */
 export const requestIdSchema = z.string().uuid();
@@ -48,7 +48,7 @@ const b64 = z.string().min(1);
  *          mac      = HMAC-SHA256(k_auth, payload).      // MAC over the b64 text
  * Response (encrypt-then-MAC, openssl-CLI friendly):
  *          ciphertext = AES-256-CBC(k_enc, iv, plaintext);
- *          tag        = HMAC-SHA256(k_mac, `${iv}.${ciphertext}.${requestId}.${wiId}`).
+ *          tag        = HMAC-SHA256(k_mac, `${iv}.${ciphertext}.${requestId}.${consumerId}`).
  */
 export const CRYPTO = {
   hkdfRequestHmac: "paranoiac/v1/request-hmac",
@@ -97,7 +97,7 @@ export type ProviderId = z.infer<typeof scopeSchema>["provider"];
  * object, so W (which can read it for routing/audit) cannot alter the scope.
  */
 export const tokenRequestBodySchema = z.object({
-  wiId: wiIdSchema,
+  consumerId: consumerIdSchema,
   requestId: requestIdSchema,
   issuedAt: issuedAtSchema,
   /** Optional human-readable reason shown on H's approval screen (fork C). */
@@ -166,7 +166,7 @@ export const enrollmentDecisionSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("approved"),
     enrollId: enrollIdSchema,
-    wiId: wiIdSchema,
+    consumerId: consumerIdSchema,
     confirm: macSchema,
   }),
   z.object({
@@ -178,7 +178,7 @@ export const enrollmentDecisionSchema = z.discriminatedUnion("status", [
 /** consumer polls this; `pending` is served as HTTP 202. */
 export const enrollmentStatusSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("pending") }),
-  z.object({ status: z.literal("approved"), wiId: wiIdSchema, confirm: macSchema }),
+  z.object({ status: z.literal("approved"), consumerId: consumerIdSchema, confirm: macSchema }),
   z.object({ status: z.literal("denied") }),
 ]);
 
@@ -191,8 +191,8 @@ export const pendingEnrollmentSchema = z.object({
 });
 
 /** Best-effort deregister on revocation (fork A). */
-export const wiDeregistrationSchema = z.object({
-  wiId: wiIdSchema,
+export const consumerDeregistrationSchema = z.object({
+  consumerId: consumerIdSchema,
 });
 
 /* ------------------------------------------------------------------ *
@@ -227,7 +227,7 @@ export const encryptedResponseSchema = z.object({
   iv: b64,
   /** AES-256-CBC ciphertext, base64. */
   ciphertext: b64,
-  /** HMAC-SHA256(k_mac, `${iv}.${ciphertext}.${requestId}.${wiId}`), lower-hex. */
+  /** HMAC-SHA256(k_mac, `${iv}.${ciphertext}.${requestId}.${consumerId}`), lower-hex. */
   tag: macSchema,
 });
 
@@ -244,18 +244,18 @@ export const grantedTokenSchema = z.object({
 export const requestOutcomeSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("issued"),
-    wiId: wiIdSchema,
+    consumerId: consumerIdSchema,
     requestId: requestIdSchema,
     response: encryptedResponseSchema,
   }),
   z.object({
     status: z.literal("denied"),
-    wiId: wiIdSchema,
+    consumerId: consumerIdSchema,
     requestId: requestIdSchema,
   }),
   z.object({
     status: z.literal("error"),
-    wiId: wiIdSchema,
+    consumerId: consumerIdSchema,
     requestId: requestIdSchema,
     detail: z.string().optional(),
   }),
@@ -270,7 +270,7 @@ export const auditOutcomeSchema = z.enum(["issued", "denied", "error"]);
 export const auditEntrySchema = z.object({
   id: z.number().int(),
   createdAt: z.string(),
-  wiId: wiIdSchema,
+  consumerId: consumerIdSchema,
   label: z.string().optional(),
   requestId: requestIdSchema.optional(),
   /** JSON snapshot of the requested scope (owner/repo/permissions). */
@@ -296,7 +296,7 @@ export type EnrollmentDecision = z.infer<typeof enrollmentDecisionSchema>;
 export type EnrollmentStatus = z.infer<typeof enrollmentStatusSchema>;
 export type PendingEnrollment = z.infer<typeof pendingEnrollmentSchema>;
 export type ProviderPending = z.infer<typeof providerPendingSchema>;
-export type WiDeregistration = z.infer<typeof wiDeregistrationSchema>;
+export type ConsumerDeregistration = z.infer<typeof consumerDeregistrationSchema>;
 export type PendingRequest = z.infer<typeof pendingRequestSchema>;
 export type EncryptedResponse = z.infer<typeof encryptedResponseSchema>;
 export type GrantedToken = z.infer<typeof grantedTokenSchema>;

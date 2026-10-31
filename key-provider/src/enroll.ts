@@ -3,11 +3,11 @@
  *
  * The PSK is *agreed*, never sent: X25519 between the provider's long-term key P
  * and the consumer's ephemeral key C, run through HKDF with the enrollment
- * context. The bash consumer (cli/paranoiac `enroll`) implements the consumer
+ * context. The bash consumer (key-consumer/cmiw `enroll`) implements the consumer
  * half with openssl; the `consumer*` functions here mirror it for tests.
  */
 import { CRYPTO } from "@paranoiac/shared";
-import { deriveWiKeys, hkdfBytes, hmacHex } from "./crypto";
+import { deriveConsumerKeys, hkdfBytes, hmacHex } from "./crypto";
 import {
   ab,
   b64decode,
@@ -94,17 +94,17 @@ async function derivePsk(
   return b64urlEncode(psk);
 }
 
-async function confirmMac(psk: string, enrollId: string, wiId: string): Promise<string> {
-  const { kAuth } = await deriveWiKeys(psk);
-  return hmacHex(kAuth, `${CRYPTO.enrollConfirm}.${enrollId}.${wiId}`);
+async function confirmMac(psk: string, enrollId: string, consumerId: string): Promise<string> {
+  const { kAuth } = await deriveConsumerKeys(psk);
+  return hmacHex(kAuth, `${CRYPTO.enrollConfirm}.${enrollId}.${consumerId}`);
 }
 
-export function newWiId(): string {
-  return "wi_" + b64urlEncode(crypto.getRandomValues(new Uint8Array(12)));
+export function newConsumerId(): string {
+  return "c_" + b64urlEncode(crypto.getRandomValues(new Uint8Array(12)));
 }
 
 export interface EnrollmentApproval {
-  wiId: string;
+  consumerId: string;
   psk: string;
   confirm: string;
 }
@@ -112,12 +112,12 @@ export interface EnrollmentApproval {
 /** Provider half: derive the PSK for an approved enrollment and the key-confirmation MAC. */
 export async function approveEnrollment(
   identity: ProviderIdentity,
-  e: { enrollId: string; consumerPublicKey: string; wiId?: string },
+  e: { enrollId: string; consumerPublicKey: string; consumerId?: string },
 ): Promise<EnrollmentApproval> {
   const secret = await agree(identity.privateKey, e.consumerPublicKey);
   const psk = await derivePsk(secret, e.enrollId, e.consumerPublicKey, identity.publicKey);
-  const wiId = e.wiId ?? newWiId();
-  return { wiId, psk, confirm: await confirmMac(psk, e.enrollId, wiId) };
+  const consumerId = e.consumerId ?? newConsumerId();
+  return { consumerId, psk, confirm: await confirmMac(psk, e.enrollId, consumerId) };
 }
 
 /** Consumer half (tests): pin the provider key to its id, derive the PSK, check `confirm`. */
@@ -126,7 +126,7 @@ export async function consumerFinish(c: {
   providerPublicKey: string;
   consumer: X25519Keypair;
   enrollId: string;
-  wiId: string;
+  consumerId: string;
   confirm: string;
 }): Promise<string> {
   if ((await providerIdOf(c.providerPublicKey)) !== c.providerId) {
@@ -134,7 +134,7 @@ export async function consumerFinish(c: {
   }
   const secret = await agree(c.consumer.privateKey, c.providerPublicKey);
   const psk = await derivePsk(secret, c.enrollId, c.consumer.publicKey, c.providerPublicKey);
-  if (!macEqual(await confirmMac(psk, c.enrollId, c.wiId), c.confirm)) {
+  if (!macEqual(await confirmMac(psk, c.enrollId, c.consumerId), c.confirm)) {
     throw new Error("enrollment confirmation mismatch");
   }
   return psk;

@@ -64,7 +64,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 /**
  * The headless provider. Pulls pending work from the relay, authenticates it,
  * and either decides it (auto mode + policy) or parks it in an inbox for the
- * REPL. All human-facing actions (`approve`, `deny`, `revokeWi`, …) live here so
+ * REPL. All human-facing actions (`approve`, `deny`, `revokeConsumer`, …) live here so
  * the REPL stays a thin command layer and tests can drive the daemon directly.
  */
 export class Daemon {
@@ -91,7 +91,7 @@ export class Daemon {
     return this.state.relay;
   }
   get consumers(): readonly ConsumerRecord[] {
-    return this.state.wis;
+    return this.state.consumers;
   }
 
   private nowS(): number {
@@ -179,7 +179,7 @@ export class Daemon {
   }
 
   private async ingestRequest(r: PendingRequest, key: string) {
-    const v = await verifyPending(r, this.state.wis as ConsumerRecord[], this.nowS());
+    const v = await verifyPending(r, this.state.consumers as ConsumerRecord[], this.nowS());
     if (!v.ok) {
       this.log(`dropped request: ${v.reason}`);
       return;
@@ -195,12 +195,12 @@ export class Daemon {
       ? { action: "ask", reason: "config invalid; failing closed" }
       : evaluate(
         config.policy,
-        { label: v.request.wi.label, wiId: v.request.wi.wiId },
+        { label: v.request.consumer.label, consumerId: v.request.consumer.consumerId },
         v.request.body.scope,
       );
 
     if (this.mode === "auto" && advice.action !== "ask") {
-      const who = `"${v.request.wi.label}" ${description}`;
+      const who = `"${v.request.consumer.label}" ${description}`;
       if (advice.action === "allow") {
         const outcome = await approve(v.request, providers);
         await this.d.relay.postOutcome(outcome);
@@ -226,7 +226,7 @@ export class Daemon {
     };
     this.items.set(item.n, item);
     this.log(
-      `request #${item.n} "${v.request.wi.label}" ${description} — policy: ${advice.action} (${advice.reason})`,
+      `request #${item.n} "${v.request.consumer.label}" ${description} — policy: ${advice.action} (${advice.reason})`,
     );
     this.d.notify?.(item);
   }
@@ -254,7 +254,7 @@ export class Daemon {
         await this.d.relay.postOutcome(outcome);
         this.items.delete(n);
         return outcome.status === "issued"
-          ? `#${n} approved: token issued to "${item.request.wi.label}"`
+          ? `#${n} approved: token issued to "${item.request.consumer.label}"`
           : `#${n} approved but mint failed: ${
             outcome.status === "error" ? outcome.detail : outcome.status
           }`;
@@ -270,19 +270,19 @@ export class Daemon {
       );
       // Persist the PSK before telling the relay, so a crash can't leave a
       // registered consumer we hold no key for.
-      const wi: ConsumerRecord = {
-        wiId: a.wiId,
+      const consumer: ConsumerRecord = {
+        consumerId: a.consumerId,
         psk: a.psk,
         label: item.label,
         enrolledAt: new Date().toISOString(),
       };
-      const next: State = { ...this.state, wis: [...this.state.wis, wi] };
+      const next: State = { ...this.state, consumers: [...this.state.consumers, consumer] };
       this.d.state.save(next);
       try {
         await this.d.relay.decideEnrollment({
           status: "approved",
           enrollId: item.enrollId,
-          wiId: a.wiId,
+          consumerId: a.consumerId,
           confirm: a.confirm,
         });
       } catch (err) {
@@ -292,7 +292,7 @@ export class Daemon {
       this.state = next;
       this.items.delete(n);
       const stubbed = this.d.config.appendStubRule(item.label);
-      return `#${n} enrolled "${item.label}" as ${a.wiId}`
+      return `#${n} enrolled "${item.label}" as ${a.consumerId}`
         + (stubbed
           ? ` (added a stub policy rule for label "${item.label}"; list its repos in the config)`
           : "");
@@ -317,30 +317,30 @@ export class Daemon {
     }
   }
 
-  /** Revoke by wiId or (unique) label: unenroll locally and at the relay. */
-  async revokeWi(ref: string): Promise<string> {
-    const byId = this.state.wis.filter((w) => w.wiId === ref);
-    const matches = byId.length ? byId : this.state.wis.filter((w) => w.label === ref);
+  /** Revoke by consumerId or (unique) label: unenroll locally and at the relay. */
+  async revokeConsumer(ref: string): Promise<string> {
+    const byId = this.state.consumers.filter((w) => w.consumerId === ref);
+    const matches = byId.length ? byId : this.state.consumers.filter((w) => w.label === ref);
     if (matches.length === 0) throw new Error(`no consumer matches "${ref}"`);
     if (matches.length > 1) {
       throw new Error(
-        `label "${ref}" is ambiguous; use a wiId: ${matches.map((m) => m.wiId).join(", ")}`,
+        `label "${ref}" is ambiguous; use a consumerId: ${matches.map((m) => m.consumerId).join(", ")}`,
       );
     }
-    const wi = matches[0]!;
+    const consumer = matches[0]!;
     try {
-      await this.d.relay.revokeWi(wi.wiId);
+      await this.d.relay.revokeConsumer(consumer.consumerId);
     } catch (err) {
       // 404 = the relay never had it / already revoked; the local removal is what matters.
       if (!(err instanceof Error) || !/\(404\)/.test(err.message)) throw err;
     }
-    const next: State = { ...this.state, wis: this.state.wis.filter((w) => w.wiId !== wi.wiId) };
+    const next: State = { ...this.state, consumers: this.state.consumers.filter((w) => w.consumerId !== consumer.consumerId) };
     this.d.state.save(next);
     this.state = next;
     for (const [n, item] of this.items) {
-      if (item.kind === "request" && item.request.wi.wiId === wi.wiId) this.items.delete(n);
+      if (item.kind === "request" && item.request.consumer.consumerId === consumer.consumerId) this.items.delete(n);
     }
-    return `revoked "${wi.label}" (${wi.wiId}); tokens already issued live until they expire`;
+    return `revoked "${consumer.label}" (${consumer.consumerId}); tokens already issued live until they expire`;
   }
 
   audit(limit = 10) {

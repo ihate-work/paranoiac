@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { beforeEach, expect, test } from "vitest";
 import {
   consumerFinish,
-  deriveWiKeys,
+  deriveConsumerKeys,
   generateProviderIdentity,
   generateX25519,
   openResponse,
@@ -45,8 +45,8 @@ class FakeRelay implements ProviderRelayPort {
     this.enrollments = this.enrollments.filter((e) => e.enrollId !== d.enrollId);
     return { ok: true };
   }
-  async revokeWi(wiId: string) {
-    this.revoked.push(wiId);
+  async revokeConsumer(consumerId: string) {
+    this.revoked.push(consumerId);
     return { ok: true };
   }
   async audit(): Promise<AuditEntry[]> {
@@ -91,7 +91,7 @@ async function makeDaemon(mode: Mode = "manual") {
     pullToken: "pt",
     publicKey: id.publicKey,
     privateKey: id.privateKey,
-    wis: [],
+    consumers: [],
   });
   const source = new ConfigSource(cfgPath());
   source.load(); // the CLI validates the config at startup, which also seeds "last good"
@@ -131,18 +131,18 @@ async function enroll(
     providerPublicKey: id.publicKey,
     consumer,
     enrollId,
-    wiId: d.wiId,
+    consumerId: d.consumerId,
     confirm: d.confirm,
   });
-  return { wiId: d.wiId, psk, label };
+  return { consumerId: d.consumerId, psk, label };
 }
 
 const queue = async (
-  wi: { wiId: string; psk: string; label: string },
+  consumer: { consumerId: string; psk: string; label: string },
   scope?: Record<string, unknown>,
   over?: Record<string, unknown>,
 ) => {
-  const { signed } = await signedRequest(wi, scope, over);
+  const { signed } = await signedRequest(consumer, scope, over);
   relay.requests.push({
     signed,
     receivedAt: Math.floor(Date.now() / 1000),
@@ -183,7 +183,7 @@ test("enrollment is manual: it waits in the inbox with a fingerprint, then yield
   expect(notified).toEqual([1]);
   expect(relay.decisions).toEqual([]);
 
-  expect(await daemon.approve(1)).toMatch(/enrolled "devbox" as wi_/);
+  expect(await daemon.approve(1)).toMatch(/enrolled "devbox" as c_/);
   const d = relay.decisions[0]!;
   if (d.status !== "approved") throw new Error("expected approval");
   const psk = await consumerFinish({
@@ -191,11 +191,11 @@ test("enrollment is manual: it waits in the inbox with a fingerprint, then yield
     providerPublicKey: id.publicKey,
     consumer,
     enrollId,
-    wiId: d.wiId,
+    consumerId: d.consumerId,
     confirm: d.confirm,
   });
-  expect(store.load()!.wis).toEqual([
-    expect.objectContaining({ wiId: d.wiId, psk, label: "devbox" }),
+  expect(store.load()!.consumers).toEqual([
+    expect.objectContaining({ consumerId: d.consumerId, psk, label: "devbox" }),
   ]);
   expect(daemon.items.size).toBe(0);
 });
@@ -224,7 +224,7 @@ test("denying an enrollment relays the denial and stores nothing", async () => {
   await daemon.poll();
   await daemon.deny(1);
   expect(relay.decisions[0]).toMatchObject({ status: "denied" });
-  expect(store.load()!.wis).toEqual([]);
+  expect(store.load()!.consumers).toEqual([]);
 });
 
 test("a relay failure while approving an enrollment rolls the state back", async () => {
@@ -238,15 +238,15 @@ test("a relay failure while approving an enrollment rolls the state back", async
   await daemon.poll();
   relay.failDecision = true;
   await expect(daemon.approve(1)).rejects.toThrow(/500/);
-  expect(store.load()!.wis).toEqual([]);
+  expect(store.load()!.consumers).toEqual([]);
   expect(daemon.items.has(1)).toBe(true); // can retry
 });
 
 test("manual mode: every verified request waits for a human, with the policy shown as advice", async () => {
   const { daemon, id } = await makeDaemon("manual");
   setConfig(ALLOW_DEVBOX);
-  const wi = await enroll(daemon, id);
-  await queue(wi);
+  const consumer = await enroll(daemon, id);
+  await queue(consumer);
   await daemon.poll();
 
   expect(relay.outcomes).toEqual([]);
@@ -257,31 +257,31 @@ test("manual mode: every verified request waits for a human, with the policy sho
   const out = relay.outcomes[0]!;
   if (out.status !== "issued") throw new Error(JSON.stringify(out));
   const plain = await openResponse<any>(
-    await deriveWiKeys(wi.psk),
+    await deriveConsumerKeys(consumer.psk),
     out.response,
     out.requestId,
-    wi.wiId,
+    consumer.consumerId,
   );
   expect(plain.token).toBe("ghs_fake_widgets_contents");
 });
 
 test("manual deny posts a denied outcome", async () => {
   const { daemon, id } = await makeDaemon();
-  const wi = await enroll(daemon, id);
-  await queue(wi);
+  const consumer = await enroll(daemon, id);
+  await queue(consumer);
   await daemon.poll();
   await daemon.deny([...daemon.items.keys()][0]!);
-  expect(relay.outcomes[0]).toMatchObject({ status: "denied", wiId: wi.wiId });
+  expect(relay.outcomes[0]).toMatchObject({ status: "denied", consumerId: consumer.consumerId });
 });
 
 test("auto mode: policy allow mints with no human; policy deny is audited as denied; ask waits", async () => {
   const { daemon, id } = await makeDaemon("auto");
   setConfig(ALLOW_DEVBOX);
-  const wi = await enroll(daemon, id);
+  const consumer = await enroll(daemon, id);
 
-  await queue(wi, { provider: "github-app", owner: "acme", repo: "widgets" }); // allowed
-  await queue(wi, { provider: "github-app", owner: "other", repo: "thing" }); // no rule → default deny
-  await queue(wi, {
+  await queue(consumer, { provider: "github-app", owner: "acme", repo: "widgets" }); // allowed
+  await queue(consumer, { provider: "github-app", owner: "other", repo: "thing" }); // no rule → default deny
+  await queue(consumer, {
     provider: "github-app",
     owner: "acme",
     repo: "gadgets",
@@ -296,25 +296,25 @@ test("auto mode: policy allow mints with no human; policy deny is audited as den
 
   setConfig(ALLOW_DEVBOX.replace("default: deny", "")); // sanity: file still parses
   setConfig(CONFIG("").replace("default: deny", "default: ask"));
-  await queue(wi, { provider: "github-app", owner: "other", repo: "thing" });
+  await queue(consumer, { provider: "github-app", owner: "other", repo: "thing" });
   await daemon.poll();
   expect(daemon.items.size).toBe(1); // semi-auto: unmatched → ask
 });
 
 test("policy is re-read on every decision: edits apply without a restart", async () => {
   const { daemon, id } = await makeDaemon("auto");
-  const wi = await enroll(daemon, id); // stub rule only: allows nothing
-  await queue(wi);
+  const consumer = await enroll(daemon, id); // stub rule only: allows nothing
+  await queue(consumer);
   await daemon.poll();
   expect(relay.outcomes.at(-1)!.status).toBe("denied");
 
   setConfig(ALLOW_DEVBOX);
-  await queue(wi);
+  await queue(consumer);
   await daemon.poll();
   expect(relay.outcomes.at(-1)!.status).toBe("issued");
 
   setConfig(""); // revoke the allow
-  await queue(wi);
+  await queue(consumer);
   await daemon.poll();
   expect(relay.outcomes.at(-1)!.status).toBe("denied");
 });
@@ -322,17 +322,17 @@ test("policy is re-read on every decision: edits apply without a restart", async
 test("a broken config edit fails closed (ask) instead of keeping the old allow, and recovers", async () => {
   const { daemon, id } = await makeDaemon("auto");
   setConfig(ALLOW_DEVBOX);
-  const wi = await enroll(daemon, id);
+  const consumer = await enroll(daemon, id);
 
   writeFileSync(cfgPath(), "relay: [this is: not valid");
-  await queue(wi);
+  await queue(consumer);
   await daemon.poll();
   expect(relay.outcomes.filter((o) => o.status === "issued")).toHaveLength(0);
   expect(daemon.items.size).toBe(1);
   expect(logs.some((l) => /config error/.test(l))).toBe(true);
 
   setConfig(ALLOW_DEVBOX);
-  await queue(wi);
+  await queue(consumer);
   await daemon.poll();
   expect(relay.outcomes.at(-1)!.status).toBe("issued");
   expect(logs.some((l) => /config OK again/.test(l))).toBe(true);
@@ -341,13 +341,13 @@ test("a broken config edit fails closed (ask) instead of keeping the old allow, 
 test("the PEM path is re-read at each mint: swapping the key file needs no restart", async () => {
   const { daemon, id } = await makeDaemon("auto");
   setConfig(ALLOW_DEVBOX);
-  const wi = await enroll(daemon, id);
-  await queue(wi);
+  const consumer = await enroll(daemon, id);
+  await queue(consumer);
   await daemon.poll();
   expect(relay.outcomes.at(-1)!.status).toBe("issued");
 
   writeFileSync(join(dir, "app.pem"), genRsa().privateKeyPem, { mode: 0o600 }); // GitHub doesn't know this one
-  await queue(wi);
+  await queue(consumer);
   await daemon.poll();
   expect(relay.outcomes.at(-1)).toMatchObject({
     status: "error",
@@ -358,25 +358,25 @@ test("the PEM path is re-read at each mint: swapping the key file needs no resta
 test("a group-readable key file produces a warning (once)", async () => {
   const { daemon, id } = await makeDaemon("auto");
   setConfig(ALLOW_DEVBOX);
-  const wi = await enroll(daemon, id);
+  const consumer = await enroll(daemon, id);
   chmodSync(join(dir, "app.pem"), 0o644);
-  await queue(wi);
-  await queue(wi);
+  await queue(consumer);
+  await queue(consumer);
   await daemon.poll();
   expect(logs.filter((l) => /accessible by group\/others/.test(l))).toHaveLength(1);
 });
 
 test("unverifiable requests never reach a human or the policy: bad MAC, unknown consumer, stale", async () => {
   const { daemon, id } = await makeDaemon("manual");
-  const wi = await enroll(daemon, id);
-  const { signed } = await signedRequest(wi);
+  const consumer = await enroll(daemon, id);
+  const { signed } = await signedRequest(consumer);
   relay.requests.push({ signed: { ...signed, mac: "0".repeat(64) }, receivedAt: 1 });
   relay.requests.push({
-    signed: (await signedRequest({ ...wi, wiId: "wi_unknown00001", psk: wi.psk })).signed,
+    signed: (await signedRequest({ ...consumer, consumerId: "c_unknown00001", psk: consumer.psk })).signed,
     receivedAt: 1,
   });
   relay.requests.push({
-    signed: (await signedRequest(wi, undefined, { issuedAt: 5 })).signed,
+    signed: (await signedRequest(consumer, undefined, { issuedAt: 5 })).signed,
     receivedAt: 1,
   });
   await daemon.poll();
@@ -388,8 +388,8 @@ test("unverifiable requests never reach a human or the policy: bad MAC, unknown 
 
 test("inbox items disappear when the relay stops listing them (expired / settled elsewhere)", async () => {
   const { daemon, id } = await makeDaemon("manual");
-  const wi = await enroll(daemon, id);
-  await queue(wi);
+  const consumer = await enroll(daemon, id);
+  await queue(consumer);
   await daemon.poll();
   expect(daemon.items.size).toBe(1);
   relay.requests = [];
@@ -400,8 +400,8 @@ test("inbox items disappear when the relay stops listing them (expired / settled
 
 test("a GitHub failure on manual approve is reported to the consumer as an error outcome", async () => {
   const { daemon, id } = await makeDaemon("manual");
-  const wi = await enroll(daemon, id);
-  await queue(wi, { provider: "github-app", owner: "acme", repo: "not-installed" });
+  const consumer = await enroll(daemon, id);
+  await queue(consumer, { provider: "github-app", owner: "acme", repo: "not-installed" });
   await daemon.poll();
   expect(await daemon.approve(2)).toMatch(/mint failed: installation lookup failed \(404\)/);
   expect(relay.outcomes[0]).toMatchObject({ status: "error" });
@@ -409,36 +409,36 @@ test("a GitHub failure on manual approve is reported to the consumer as an error
 
 test("revoke removes the consumer locally and at the relay; its queued requests vanish", async () => {
   const { daemon, store, id } = await makeDaemon("manual");
-  const wi = await enroll(daemon, id, "devbox");
+  const consumer = await enroll(daemon, id, "devbox");
   await enroll(daemon, id, "other");
-  await queue(wi);
+  await queue(consumer);
   await daemon.poll();
   expect(daemon.items.size).toBe(1);
 
-  expect(await daemon.revokeWi("devbox")).toMatch(/revoked "devbox"/);
-  expect(relay.revoked).toEqual([wi.wiId]);
-  expect(store.load()!.wis.map((w) => w.label)).toEqual(["other"]);
+  expect(await daemon.revokeConsumer("devbox")).toMatch(/revoked "devbox"/);
+  expect(relay.revoked).toEqual([consumer.consumerId]);
+  expect(store.load()!.consumers.map((w) => w.label)).toEqual(["other"]);
   expect(daemon.items.size).toBe(0);
-  await expect(daemon.revokeWi("nope")).rejects.toThrow(/no consumer/);
+  await expect(daemon.revokeConsumer("nope")).rejects.toThrow(/no consumer/);
 });
 
-test("revoking an ambiguous label demands a wiId", async () => {
+test("revoking an ambiguous label demands a consumerId", async () => {
   const { daemon, id } = await makeDaemon();
   const a = await enroll(daemon, id, "same");
   await enroll(daemon, id, "same");
-  await expect(daemon.revokeWi("same")).rejects.toThrow(/ambiguous/);
-  await expect(daemon.revokeWi(a.wiId)).resolves.toMatch(/revoked/);
+  await expect(daemon.revokeConsumer("same")).rejects.toThrow(/ambiguous/);
+  await expect(daemon.revokeConsumer(a.consumerId)).resolves.toMatch(/revoked/);
 });
 
 test("mode can be switched at runtime", async () => {
   const { daemon, id } = await makeDaemon("manual");
   setConfig(ALLOW_DEVBOX);
-  const wi = await enroll(daemon, id);
-  await queue(wi);
+  const consumer = await enroll(daemon, id);
+  await queue(consumer);
   await daemon.poll();
   expect(daemon.items.size).toBe(1);
   daemon.setMode("auto");
-  await queue(wi, { provider: "github-app", owner: "acme", repo: "gadgets" });
+  await queue(consumer, { provider: "github-app", owner: "acme", repo: "gadgets" });
   await daemon.poll();
   expect(relay.outcomes.map((o) => o.status)).toEqual(["issued"]);
 });
