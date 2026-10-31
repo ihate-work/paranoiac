@@ -312,11 +312,12 @@ test(
 );
 
 test(
-  "auto mode: no --perm uses the default (contents=read); write within the ceiling is allowed",
+  "auto mode: no --perm asks for contents=write (within the ceiling); --perm overrides",
   async () => {
     const d = await runCli(["request-github-token", "--owner", "acme", "--repo", "gadgets"], t.env)
       .done;
     expect(d.stdout.trim()).toBe("ghs_fake_gadgets_contents");
+    expect(t.ghCalls.at(-1)!.body.permissions).toEqual({ contents: "write" });
     const w = await runCli([
       "request-github-token",
       "--owner",

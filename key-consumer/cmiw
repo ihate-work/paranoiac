@@ -188,20 +188,17 @@ cmd_enroll() {
 # ---- token requests --------------------------------------------------------
 TOKEN="" EXPIRES_AT=""
 
-# $1 owner, $2 repo, $3 reason (may be empty), $4 permissions as a JSON object ("" = provider default)
+# $1 owner, $2 repo, $3 reason (may be empty), $4 permissions as a JSON object ("" = DEFAULT_PERMS)
+DEFAULT_PERMS='{"contents":"write"}'   # git push needs write; override with --perm / PARANOIAC_PERMS
 request_github_token() {
-  local owner="$1" repo="$2" reason="$3" perms="$4"
+  local owner="$1" repo="$2" reason="$3" perms="${4:-$DEFAULT_PERMS}"
   load_identity
 
   local request_id issued_at scope body payload mac
   request_id="$(uuid_v4)"
   issued_at="$(date +%s)"
-  if [ -n "$perms" ]; then
-    scope="$(jq -cn --arg o "$owner" --arg r "$repo" --argjson p "$perms" \
-      '{provider:"github-app",owner:$o,repo:$r,permissions:$p}')"
-  else
-    scope="$(jq -cn --arg o "$owner" --arg r "$repo" '{provider:"github-app",owner:$o,repo:$r}')"
-  fi
+  scope="$(jq -cn --arg o "$owner" --arg r "$repo" --argjson p "$perms" \
+    '{provider:"github-app",owner:$o,repo:$r,permissions:$p}')"
   body="$(jq -cn --arg cid "$CONSUMER_ID" --arg rid "$request_id" --argjson iat "$issued_at" \
     --arg reason "$reason" --argjson scope "$scope" \
     '{consumerId:$cid,requestId:$rid,issuedAt:$iat,scope:$scope} + (if $reason=="" then {} else {reason:$reason} end)')"
@@ -283,7 +280,7 @@ decrypt_response() {
 # ---- git credential helper -------------------------------------------------
 # https://git-scm.com/docs/git-credential — needs credential.useHttpPath=true so
 # git passes owner/repo. Permissions: PARANOIAC_PERMS="contents=write,issues=read"
-# (default: the provider's default, contents=read).
+# (default: contents=write).
 cmd_git_credential() {
   local action="${1:-}" protocol="" host="" path="" key value
   [ "$action" = "get" ] || { cat >/dev/null; exit 0; }   # store/erase: nothing to do
@@ -334,7 +331,7 @@ cmiw — get short-lived, scoped GitHub tokens from a key-provider
       Once per machine. Prints a fingerprint: approve on the provider only if it matches.
 
   cmiw request-github-token --owner OWNER --repo REPO \
-      [--perm contents=read]... [--reason "why"]
+      [--perm contents=read]... [--reason "why"]   (default: contents=write)
       Prints the token to stdout. Example:
         TOKEN=$(cmiw request-github-token --owner acme --repo widgets)
 
@@ -343,7 +340,7 @@ cmiw — get short-lived, scoped GitHub tokens from a key-provider
         git config --global credential.https://github.com.useHttpPath true
         git config --global credential.https://github.com.helper 'cache --timeout=3000'
         git config --global --add credential.https://github.com.helper '!cmiw git-credential'
-      (PARANOIAC_PERMS=contents=write to ask for more than read.)
+      (Asks for contents=write; PARANOIAC_PERMS=contents=read,issues=read overrides.)
 USAGE
 }
 
