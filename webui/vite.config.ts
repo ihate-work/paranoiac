@@ -15,6 +15,9 @@ export default defineConfig({
     dedupe: ["preact", "preact/compat"],
   },
   server: {
+    // Hosts served through `tailscale serve` (MagicDNS names). Vite 6 rejects
+    // unknown Host headers with 403; the leading dot matches any *.ts.net host.
+    allowedHosts: [".ts.net"],
     // Workspace packages (shared, key-provider) are consumed as TS source from the repo root.
     fs: { allow: [".."] },
     // Proxy the relay endpoints to the local Worker (wrangler dev on :8787).

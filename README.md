@@ -102,15 +102,6 @@ wrangler secret put VAPID_PRIVATE_KEY      # set VAPID_PUBLIC_KEY in wrangler.to
 The GitHub App private key is enrolled into the **device** later (via the webui),
 not configured on the Worker.
 
-### Cloudflare Worker (terraform/tofu)
-
-Apply the module under `infra/` (or your IaC dir) to provision the Worker and its secrets:
-
-```sh
-tofu init
-tofu apply
-```
-
 ## Code
 
 A pnpm workspace:
