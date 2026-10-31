@@ -9,6 +9,7 @@ import {
   fingerprint,
   type PolicyDecision,
   type ProviderRelayPort,
+  RelayError,
   type VerifiedRequest,
   verifyPending,
 } from "../index";
@@ -53,6 +54,8 @@ export interface DaemonDeps {
   notify?: (item: Item) => void;
   mode?: Mode;
   now?: () => number;
+  /** Called on a 401 (the relay forgot us); should re-register. Throws if it can't. */
+  reregister?: () => Promise<void>;
 }
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -356,23 +359,47 @@ export class Daemon {
 
   /* -------------------------------- loop ---------------------------------- */
 
-  /** Poll until aborted. Errors back off; a fast-returning relay can't spin us. */
+  /**
+   * Poll until aborted. Never exits on relay trouble: it logs the disconnect once,
+   * backs off (a fast-returning relay can't spin us) and logs when it is back.
+   * A 401 means the relay lost its database: re-register the same identity.
+   */
   async run(signal: AbortSignal, waitSeconds = 25): Promise<void> {
     let backoff = 1000;
+    let down = false;
     while (!signal.aborted) {
       const started = Date.now();
       try {
         await this.poll(waitSeconds);
+        if (down) this.log("relay reconnected");
+        down = false;
         backoff = 1000;
         const took = Date.now() - started;
         if (took < 500) await sleep(500 - took, signal);
       } catch (err) {
         if (signal.aborted) return;
-        this.log(
-          `relay error: ${err instanceof Error ? err.message : err} (retrying in ${
-            Math.round(backoff / 1000)
-          }s)`,
-        );
+        const why = err instanceof Error ? err.message : String(err);
+        if (err instanceof RelayError && err.status === 401 && this.d.reregister) {
+          this.log("relay does not know this provider (database reset?); re-registering…");
+          try {
+            await this.d.reregister();
+            this.log("re-registered with the relay");
+            continue;
+          } catch (e) {
+            this.log(
+              `re-registering failed: ${e instanceof Error ? e.message : e} (retrying in ${
+                Math.round(backoff / 1000)
+              }s)`,
+            );
+          }
+        } else {
+          this.log(
+            `${down ? "relay still unreachable" : "relay disconnected"}: ${why} (retrying in ${
+              Math.round(backoff / 1000)
+            }s)`,
+          );
+        }
+        down = true;
         await sleep(backoff, signal);
         backoff = Math.min(backoff * 2, 30_000);
       }

@@ -1,11 +1,11 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { ProviderRelay } from "../index";
+import { ProviderRelay, RelayError } from "../index";
 import { ConfigSource } from "./config";
 import { Daemon, type Mode } from "./daemon";
 import { Repl } from "./repl";
-import { ensureRegistered, StateStore } from "./state";
+import { ensureRegistered, reregister, StateStore } from "./state";
 
 const USAGE =
   `key-provider — headless paranoiac key provider (spike; see doc/milestone-v0.2-key-provider.md)
@@ -57,31 +57,47 @@ export async function main(
       "key-provider: warning: no provider configured under `providers:`; every request will fail\n",
     );
   }
-  let registered;
-  try {
-    registered = await ensureRegistered(store, config.relay);
-  } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
-    const cause = err instanceof Error && err.cause instanceof Error
-      ? ` (${err.cause.message})`
-      : "";
-    io.stderr.write(
-      `key-provider: cannot reach the relay at ${config.relay}: ${why}${cause}\n`
-        + `key-provider: is it running? (make api)\n`,
-    );
-    return 1;
+  const abort = new AbortController();
+  process.once("SIGINT", () => abort.abort());
+  process.once("SIGTERM", () => abort.abort());
+
+  // First registration needs the relay. Keep trying (like the poll loop does)
+  // instead of exiting: only a 4xx, which retrying can't fix, is fatal.
+  let registered: Awaited<ReturnType<typeof ensureRegistered>> | undefined;
+  for (let delay = 1000; !registered;) {
+    try {
+      registered = await ensureRegistered(store, config.relay);
+    } catch (err) {
+      if (err instanceof RelayError && err.status < 500) throw err;
+      if (!(err instanceof RelayError) && !(err instanceof TypeError)) throw err; // not a network failure
+      const cause = err.cause instanceof Error ? ` (${err.cause.message})` : "";
+      io.stderr.write(
+        `key-provider: cannot reach the relay at ${config.relay}: ${err.message}${cause}; retrying in ${
+          delay / 1000
+        }s (is it running? make api)\n`,
+      );
+      await new Promise((r) => {
+        const t = setTimeout(r, delay);
+        abort.signal.addEventListener("abort", () => (clearTimeout(t), r(undefined)), {
+          once: true,
+        });
+      });
+      if (abort.signal.aborted) return 0;
+      delay = Math.min(delay * 2, 30_000);
+    }
   }
   const { state, created } = registered;
 
   const mode = (values.mode as Mode | undefined) ?? config.mode;
-  const abort = new AbortController();
   const useRepl = !values["no-repl"];
 
   let repl: Repl | undefined;
   const log = (line: string) => (repl ? repl.print(line) : io.stdout.write(line + "\n"));
+  const relay = new ProviderRelay(config.relay, state.pullToken);
   const daemon = new Daemon({
     state: store,
-    relay: new ProviderRelay(config.relay, state.pullToken),
+    relay,
+    reregister: async () => void (await reregister(store, relay)),
     config: source,
     log,
     notify: () => repl?.bell(),
@@ -100,8 +116,6 @@ export async function main(
     );
   }
 
-  process.once("SIGINT", () => abort.abort());
-  process.once("SIGTERM", () => abort.abort());
   const loop = daemon.run(abort.signal);
 
   if (useRepl) {

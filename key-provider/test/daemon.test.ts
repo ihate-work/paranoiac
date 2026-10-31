@@ -17,6 +17,7 @@ import {
   generateX25519,
   openResponse,
   type ProviderRelayPort,
+  RelayError,
 } from "../src";
 import { ConfigSource, Daemon, type Mode, StateStore } from "../src/node";
 import { fakeGithub, genRsa, signedRequest } from "./helpers";
@@ -81,7 +82,7 @@ let notified: number[];
 const cfgPath = () => join(dir, "key-provider.yaml");
 const setConfig = (extra?: string) => writeFileSync(cfgPath(), CONFIG(extra));
 
-async function makeDaemon(mode: Mode = "manual") {
+async function makeDaemon(mode: Mode = "manual", reregister?: () => Promise<void>) {
   const store = new StateStore(join(dir, "state.json"));
   const id = await generateProviderIdentity();
   store.save({
@@ -103,6 +104,7 @@ async function makeDaemon(mode: Mode = "manual") {
     mode,
     log: (l) => logs.push(l),
     notify: (i) => notified.push(i.n),
+    reregister,
   });
   return { daemon, store, id };
 }
@@ -448,4 +450,46 @@ test("the daemon can't be constructed without registered state", () => {
   const store = new StateStore(join(dir, "missing.json"));
   expect(() => new Daemon({ state: store, relay, config: new ConfigSource(cfgPath()), log() {} }))
     .toThrow(/not initialised/);
+});
+
+const until = async (cond: () => boolean, ms = 5000) => {
+  for (const t0 = Date.now(); !cond(); await new Promise((r) => setTimeout(r, 10))) {
+    if (Date.now() - t0 > ms) throw new Error("timed out waiting");
+  }
+};
+
+test("run(): a relay outage is logged once, retried, and 'reconnected' is logged; the loop never exits", async () => {
+  setConfig();
+  const { daemon } = await makeDaemon();
+  let calls = 0;
+  const real = relay.pending.bind(relay);
+  relay.pending = async () => {
+    if (++calls <= 2) throw new TypeError("fetch failed");
+    return real();
+  };
+  const ac = new AbortController();
+  const loop = daemon.run(ac.signal, 0);
+  await until(() => logs.some((l) => l === "relay reconnected"));
+  ac.abort();
+  await loop;
+  expect(logs.filter((l) => l.startsWith("relay disconnected")).length).toBe(1);
+  expect(logs.some((l) => l.startsWith("relay still unreachable"))).toBe(true);
+});
+
+test("run(): a 401 re-registers instead of retrying forever", async () => {
+  setConfig();
+  let reregistered = 0;
+  const { daemon } = await makeDaemon("manual", async () => void reregistered++);
+  let calls = 0;
+  const real = relay.pending.bind(relay);
+  relay.pending = async () => {
+    if (++calls === 1) throw new RelayError("/pending", 401);
+    return real();
+  };
+  const ac = new AbortController();
+  const loop = daemon.run(ac.signal, 0);
+  await until(() => logs.includes("re-registered with the relay"));
+  ac.abort();
+  await loop;
+  expect(reregistered).toBe(1);
 });

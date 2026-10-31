@@ -89,7 +89,8 @@ pnpm provider --config key-provider.yaml --mode auto # policy mints with no huma
 
 On start it prints the `cmiw enroll --relay … --provider …` line for the
 consumer. The config (policy, PEM path) is re-read on every decision — no
-restart. Enrollment always needs a human: compare the fingerprint the consumer
+restart. The daemon never exits on relay trouble: it logs the disconnect, backs off,
+re-registers its identity if the relay lost its database, and logs the reconnect. Enrollment always needs a human: compare the fingerprint the consumer
 prints with the one the REPL shows, then `approve <n>`.
 
 ## API (`api/`)

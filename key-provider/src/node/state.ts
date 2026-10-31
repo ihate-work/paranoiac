@@ -5,6 +5,7 @@ import {
   type ConsumerRecord,
   type FetchLike,
   generateProviderIdentity,
+  type ProviderRelay,
   registerProvider,
 } from "../index";
 
@@ -78,6 +79,27 @@ export async function ensureRegistered(
   };
   store.save(state);
   return { state, created: true };
+}
+
+/**
+ * The relay no longer knows this provider (its database was reset): register the
+ * same identity again (the provider id is derived from the key, so it is stable)
+ * and keep the fresh pull-token. A 409 means the relay still has the provider
+ * but under a token we don't hold, which only the relay's operator can clear.
+ */
+export async function reregister(
+  store: StateStore,
+  relay: ProviderRelay,
+  fetch?: FetchLike,
+): Promise<State> {
+  const state = store.load();
+  if (!state) throw new Error("no state to re-register");
+  const { providerId, pullToken } = await registerProvider(state.relay, state.publicKey, fetch);
+  if (providerId !== state.providerId) throw new Error("relay derived a different provider id");
+  const next = { ...state, pullToken };
+  store.save(next);
+  relay.setPullToken(pullToken);
+  return next;
 }
 
 export type { ConsumerRecord };

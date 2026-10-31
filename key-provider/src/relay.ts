@@ -43,6 +43,11 @@ export class ProviderRelay {
     private fetch: FetchLike = globalThis.fetch as FetchLike,
   ) {}
 
+  /** Swap the credential after re-registering (a relay that lost its database). */
+  setPullToken(token: string) {
+    this.pullToken = token;
+  }
+
   private get<T>(path: string): Promise<T> {
     return json(this.fetch, `${this.base}${path}`, path.split("?")[0]!, {
       headers: { authorization: `Bearer ${this.pullToken}` },
