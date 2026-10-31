@@ -91,3 +91,19 @@ test("schema rejects an unknown provider / action", () => {
   expect(policySchema.safeParse({ rules: [{ provider: "github-app", action: "maybe" }] }).success)
     .toBe(false);
 });
+
+test("unknown keys are rejected instead of silently ignored", async () => {
+  const { configSchema } = await import("../src/node/config");
+  const base = { relay: "http://r.test" };
+  expect(configSchema.safeParse(base).success).toBe(true);
+  // a free-form provider name, a top-level typo, and a misspelled rule key must all fail
+  expect(configSchema.safeParse({ ...base, providers: { "my-app": { appId: "1" } } }).success)
+    .toBe(false);
+  expect(configSchema.safeParse({ ...base, polcy: {} }).success).toBe(false);
+  expect(
+    configSchema.safeParse({
+      ...base,
+      policy: { rules: [{ provider: "github-app", consumer: "c_x", repos: ["a/b"] }] },
+    }).success,
+  ).toBe(false);
+});

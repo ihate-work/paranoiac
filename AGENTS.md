@@ -28,7 +28,7 @@ Run from the repo root:
 
 ```sh
 pnpm typecheck          # typecheck every package
-pnpm dev:api            # wrangler dev  (http://localhost:8787)
+make api                # relay only: migrate local D1 + wrangler dev (http://localhost:8787); `make api-reset` wipes the local D1
 pnpm dev:webui          # vite dev      (proxies relay paths -> :8787)
 pnpm provider --config key-provider.yaml   # headless key-provider daemon + REPL
 ```

@@ -20,14 +20,14 @@ export const ruleSchema = z.object({
   /** Ceiling for `allow`; omitted ⇒ only the default `contents: read`. */
   maxPermissions: githubPermissionsSchema.optional(),
   action: z.enum(["allow", "deny"]).default("allow"),
-});
+}).strict(); // a typo'd key must fail, not silently widen the rule
 
 export const policySchema = z.object({
   /** For requests no rule matches. `ask` hands them to the REPL (semi-auto). */
   default: z.enum(["deny", "ask"]).default("deny"),
   // `rules:` with nothing under it (e.g. only comments) is YAML null: treat as empty.
   rules: z.preprocess((v) => v ?? undefined, z.array(ruleSchema).default([])),
-});
+}).strict();
 
 export type Rule = z.infer<typeof ruleSchema>;
 export type Policy = z.infer<typeof policySchema>;

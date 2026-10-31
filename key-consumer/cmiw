@@ -143,16 +143,23 @@ cmd_enroll() {
   echo "cmiw: approve it on the provider ONLY if it shows this same fingerprint. Waiting…" >&2
 
   # 3. Wait for the provider's decision.
-  local waited=0 resp status consumer_id confirm
+  local waited=0 resp status consumer_id confirm fails=0
   while :; do
-    resp="$(curl -fsS "$relay/enroll/response?providerId=$provider&enrollId=$enroll_id" || true)"
+    if resp="$(curl -fsS -m 15 "$relay/enroll/response?providerId=$provider&enrollId=$enroll_id" 2>"$tmp/curl.err")"; then
+      fails=0
+    else
+      fails=$(( fails + 1 ))
+      [ "$fails" -ge 5 ] && die "lost contact with the relay at $relay: $(tr -d '\n' < "$tmp/curl.err")"
+      resp=""
+    fi
     status="$(printf %s "$resp" | jq -r '.status // "pending"' 2>/dev/null || echo pending)"
     case "$status" in
       approved) consumer_id="$(printf %s "$resp" | jq -r '.consumerId')"; confirm="$(printf %s "$resp" | jq -r '.confirm')"; break ;;
       denied) die "enrollment denied by the provider" ;;
     esac
     waited=$(( waited + POLL_INTERVAL ))
-    [ "$waited" -ge "$timeout" ] && die "timed out waiting for the provider to approve"
+    [ "$waited" -ge "$timeout" ] && die "timed out after ${timeout}s waiting for the provider to approve (is it running? approve in its REPL: 'ls', then 'approve <n>')"
+    [ $(( waited % 30 )) -lt "$POLL_INTERVAL" ] && echo "cmiw: still waiting for approval (${waited}s of ${timeout}s)…" >&2
     sleep "$POLL_INTERVAL"
   done
 

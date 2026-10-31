@@ -1,4 +1,4 @@
-.PHONY: install upgrade dev test test-cli provider e2e e2e-headless mcp
+.PHONY: install upgrade dev api api-reset test test-cli provider e2e e2e-headless mcp
 
 install:
 	pnpm install
@@ -9,6 +9,16 @@ upgrade:
 
 dev:
 	pnpm --parallel --filter @paranoiac/api --filter @paranoiac/webui dev
+
+# Only the relay (wrangler dev on :8787), with the local D1 migrated first.
+api:
+	pnpm --filter @paranoiac/api db:migrate:local
+	pnpm --filter @paranoiac/api dev
+
+# Wipe the local relay database (registered providers, enrollments, audit). Needed when
+# the schema was regenerated while v0.x was undeployed.
+api-reset:
+	rm -rf api/.wrangler/state/v3/d1
 
 test: test-cli
 	pnpm -r test

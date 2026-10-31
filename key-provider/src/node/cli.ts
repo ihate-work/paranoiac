@@ -52,7 +52,26 @@ export async function main(
   const source = new ConfigSource(resolve(process.env.INIT_CWD ?? process.cwd(), values.config));
   const { config } = source.load();
   const store = new StateStore(source.statePath(config));
-  const { state, created } = await ensureRegistered(store, config.relay);
+  if (!config.providers["github-app"]) {
+    io.stderr.write(
+      "key-provider: warning: no provider configured under `providers:`; every request will fail\n",
+    );
+  }
+  let registered;
+  try {
+    registered = await ensureRegistered(store, config.relay);
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    const cause = err instanceof Error && err.cause instanceof Error
+      ? ` (${err.cause.message})`
+      : "";
+    io.stderr.write(
+      `key-provider: cannot reach the relay at ${config.relay}: ${why}${cause}\n`
+        + `key-provider: is it running? (make api)\n`,
+    );
+    return 1;
+  }
+  const { state, created } = registered;
 
   const mode = (values.mode as Mode | undefined) ?? config.mode;
   const abort = new AbortController();

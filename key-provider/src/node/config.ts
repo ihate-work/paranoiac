@@ -30,10 +30,11 @@ export const configSchema = z.object({
           })
           .optional(),
       })
+      .strict() // provider keys are fixed ids (`github-app`), not free-form names
       .default({}),
   ),
   policy: z.preprocess((v) => v ?? undefined, policySchema.default({})),
-});
+}).strict();
 
 export type Config = z.infer<typeof configSchema>;
 
