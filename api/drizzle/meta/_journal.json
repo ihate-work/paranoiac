@@ -15,6 +15,13 @@
       "when": 1793465802453,
       "tag": "0001_lucky_squadron_sinister",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1793514305063,
+      "tag": "0002_productive_roughhouse",
+      "breakpoints": true
     }
   ]
 }

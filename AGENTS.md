@@ -90,7 +90,7 @@ pnpm provider --config key-provider.yaml --mode auto # policy mints with no huma
 
 On start it prints the `paranoiac register --relay … --provider …` line for the
 consumer. The config (policy, PEM path) is re-read on every decision — no
-restart. In the REPL, `approve <n> for 30m` also grants that consumer/repo for a while (`grants` lists). The daemon never exits on relay trouble: it logs the disconnect, backs off,
+restart. `public on` (or `public: true` in the config) lists the provider on the relay, so `paranoiac register --relay URL` alone can show it; default off, the provider's choice only. Ctrl-D, Ctrl-C and `exit` quit at a terminal (and cancel the in-flight long-poll). In the REPL, `approve <n> for 30m` also grants that consumer/repo for a while (`grants` lists). The daemon never exits on relay trouble: it logs the disconnect, backs off,
 re-registers its identity if the relay lost its database, and logs the reconnect. Enrollment always needs a human: compare the fingerprint the consumer
 prints with the one the REPL shows, then `approve <n>`.
 

@@ -318,3 +318,31 @@ test("registration is rate limited per client; the limit resets with the window"
   await limited.DB.prepare("UPDATE rate_limits SET window_start = window_start - 120").run();
   expect((await reg()).status).toBe(200);
 });
+
+test("listing: unlisted by default; only the provider's own PUT lists it; it can withdraw", async () => {
+  const p = await registerProvider();
+  const listed = async () => ((await (await call("/providers")).json()) as { providers: { providerId: string; name?: string; kinds: unknown[] }[] }).providers;
+  expect((await listed()).some((x) => x.providerId === p.providerId)).toBe(false);
+
+  const meta = { listed: true, name: "ihate", kinds: [{ kind: "github-app", hosts: ["github.com"] }] };
+  const put = (body: unknown, token?: string) =>
+    call("/provider/meta", { ...json(body, token), method: "PUT" });
+  expect((await put(meta)).status).toBe(401); // no token
+  expect((await put(meta, "not-a-token")).status).toBe(401);
+  expect((await put({ listed: "yes" }, p.pullToken)).status).toBe(400);
+  expect((await put({ listed: true, name: "x".repeat(65) }, p.pullToken)).status).toBe(400);
+  expect((await listed()).some((x) => x.providerId === p.providerId)).toBe(false);
+
+  expect((await put(meta, p.pullToken)).status).toBe(200);
+  expect((await listed()).find((x) => x.providerId === p.providerId)).toEqual({
+    providerId: p.providerId,
+    name: "ihate",
+    kinds: meta.kinds,
+  });
+  // listing never exposes secrets, and an unlisted provider stays reachable by id
+  expect(JSON.stringify(await listed())).not.toContain(p.pullToken);
+
+  expect((await put({ listed: false }, p.pullToken)).status).toBe(200);
+  expect((await listed()).some((x) => x.providerId === p.providerId)).toBe(false);
+  expect((await call(`/provider/${p.providerId}`)).status).toBe(200);
+});

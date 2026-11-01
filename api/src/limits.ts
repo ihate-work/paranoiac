@@ -10,6 +10,7 @@ export const LIMITS = {
   "/provider/register": 10,
   "/enroll": 20,
   "/request": 60,
+  "/providers": 60,
 } as const;
 
 /** Max undecided requests one consumer may have queued at the provider. */

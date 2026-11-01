@@ -54,7 +54,7 @@ test("config: bad file at startup is an error; relative paths resolve against th
   expect(src.resolvePath("~/x")).toMatch(/\/x$/);
 });
 
-function replHarness() {
+function replHarness(tty = false) {
   const dir = tmp();
   const cfg = join(dir, "c.yaml");
   writeFileSync(cfg, "relay: http://r.test\nproviders: {}\npolicy: { default: deny, rules: [] }\n");
@@ -88,6 +88,7 @@ function replHarness() {
   const daemon = new Daemon({ state: store, relay, config: source, log: (l) => lines.push(l) });
   const input = new PassThrough();
   const output = new PassThrough();
+  (output as unknown as { isTTY: boolean }).isTTY = tty;
   let text = "";
   output.on("data", (d) => (text += d));
   const repl = new Repl(daemon, { input, output }, () => source.load().config);
@@ -123,6 +124,35 @@ test("REPL: bad input is reported, not fatal; EOF without quit is distinguishabl
   expect(t).toContain("mode must be auto or manual");
   expect(t).toContain("usage: consumer revoke");
   expect(repl.quit).toBe(false);
+});
+
+test("REPL at a terminal: Ctrl-D and Ctrl-C quit; `exit` too", async () => {
+  for (const keys of ["\x04", "\x03", "exit\n"]) {
+    const { repl, input } = replHarness(true);
+    const done = repl.start();
+    input.write(keys);
+    await done;
+    expect(repl.quit, JSON.stringify(keys)).toBe(true);
+  }
+});
+
+test("Daemon.run: aborting cancels an in-flight long-poll and the in-flight provider call at once", async () => {
+  const { daemon } = replHarness();
+  const seen: (AbortSignal | undefined)[] = [];
+  (daemon as unknown as { d: { relay: ProviderRelayPort } }).d.relay.pending = (_w, signal) => {
+    seen.push(signal);
+    return new Promise((_res, rej) =>
+      signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")), { once: true })
+    );
+  };
+  const stop = new AbortController();
+  const t0 = Date.now();
+  const run = daemon.run(stop.signal, 25); // a 25s long-poll
+  await new Promise((r) => setTimeout(r, 50));
+  stop.abort();
+  await run;
+  expect(Date.now() - t0).toBeLessThan(2000);
+  expect(seen[0]).toBeDefined();
 });
 
 test("CLI: --help, missing --config and bad flags exit cleanly without touching anything", async () => {

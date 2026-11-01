@@ -1,4 +1,9 @@
-import type { GithubPermissions, PendingEnrollment, PendingRequest } from "@paranoiac/shared";
+import type {
+  GithubPermissions,
+  PendingEnrollment,
+  PendingRequest,
+  ProviderMeta,
+} from "@paranoiac/shared";
 import {
   approve,
   approveEnrollment,
@@ -110,6 +115,10 @@ export class Daemon {
   private state: State;
   private lastConfigError?: string;
   private warned = new Set<string>();
+  /** Set by run(): aborting it cancels the long-poll and any in-flight GitHub call. */
+  private stopSignal?: AbortSignal;
+  private published?: string;
+  private publicOverride?: boolean;
 
   constructor(private d: DaemonDeps) {
     this.mode = d.mode ?? "manual";
@@ -157,6 +166,53 @@ export class Daemon {
     return loaded;
   }
 
+  /** `fetch` that is cancelled when the daemon is stopped, so quitting never waits on GitHub. */
+  private abortable(f: FetchLike | undefined): FetchLike {
+    const base = f ?? (globalThis.fetch as FetchLike);
+    return (url, init) => {
+      const stop = this.stopSignal;
+      const signal = stop ? (init?.signal ? AbortSignal.any([init.signal, stop]) : stop) : init?.signal;
+      return base(url, { ...init, signal });
+    };
+  }
+
+  /** Runtime override of the config's `public` (undefined = follow the config). */
+  setPublic(v: boolean | undefined) {
+    this.publicOverride = v;
+  }
+
+  get listed(): boolean {
+    return this.publicOverride ?? this.d.config.load().config.public;
+  }
+
+  /**
+   * Tell the relay what to list (name, kinds, and whether to list at all: the provider's
+   * choice alone). Idempotent; re-sent when the config changes or the relay lost us.
+   * Only a 401 propagates (that triggers re-registration); other failures are logged once.
+   */
+  async publishMeta(): Promise<void> {
+    if (!this.d.relay.putMeta) return;
+    const { config } = this.d.config.load();
+    const meta: ProviderMeta = {
+      listed: this.publicOverride ?? config.public,
+      ...(config.name ? { name: config.name } : {}),
+      kinds: Object.values(config.providers).map((p) => ({
+        kind: p.type,
+        hosts: [p.apiBase ? new URL(p.apiBase).hostname : "github.com"],
+      })),
+    };
+    const key = JSON.stringify(meta);
+    if (key === this.published) return;
+    try {
+      await this.d.relay.putMeta(meta);
+      this.published = key;
+      this.log(meta.listed ? `listed on the relay as "${meta.name ?? this.providerId}"` : "not listed on the relay");
+    } catch (err) {
+      if (err instanceof RelayError && err.status === 401) throw err;
+      this.warnOnce(`could not publish listing: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+
   setMode(mode: Mode) {
     this.mode = mode;
   }
@@ -165,7 +221,7 @@ export class Daemon {
 
   /** One relay fetch (long-polls for `waitSeconds`) + ingestion. */
   async poll(waitSeconds = 0): Promise<void> {
-    const pending = await this.d.relay.pending(waitSeconds);
+    const pending = await this.d.relay.pending(waitSeconds, this.stopSignal);
     const live = new Set<string>();
 
     for (const e of pending.enrollments) {
@@ -220,7 +276,7 @@ export class Daemon {
     }
     const { config, error } = this.loadConfig();
     const providers = buildProviders(config, this.d.config, {
-      fetch: this.d.fetch,
+      fetch: this.abortable(this.d.fetch),
       warn: (m) => this.warnOnce(m),
     });
     const description = providers[v.request.body.scope.provider]?.describe(v.request.body.scope)
@@ -374,7 +430,7 @@ export class Daemon {
       if (item.kind === "request") {
         const { config } = this.loadConfig();
         const providers = buildProviders(config, this.d.config, {
-          fetch: this.d.fetch,
+          fetch: this.abortable(this.d.fetch),
           warn: (m) => this.warnOnce(m),
         });
         const outcome = await approve(item.request, providers, this.recorder(item.request));
@@ -485,7 +541,7 @@ export class Daemon {
     );
     const { config } = this.loadConfig();
     const providers = buildProviders(config, this.d.config, {
-      fetch: this.d.fetch,
+      fetch: this.abortable(this.d.fetch),
       warn: (m) => this.warnOnce(m),
     });
     let killed = 0;
@@ -538,11 +594,13 @@ export class Daemon {
    * A 401 means the relay lost its database: re-register the same identity.
    */
   async run(signal: AbortSignal, waitSeconds = 25): Promise<void> {
+    this.stopSignal = signal;
     let backoff = 1000;
     let down = false;
     while (!signal.aborted) {
       const started = Date.now();
       try {
+        await this.publishMeta();
         await this.poll(waitSeconds);
         if (down) this.log("relay reconnected");
         down = false;
@@ -556,6 +614,7 @@ export class Daemon {
           this.log("relay does not know this provider (database reset?); re-registering…");
           try {
             await this.d.reregister();
+            this.published = undefined;
             this.log("re-registered with the relay");
             continue;
           } catch (e) {

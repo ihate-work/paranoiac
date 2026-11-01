@@ -6,7 +6,7 @@ A key-provider (the browser device, or the headless daemon) approves each reques
 through a blind relay. This file is the whole client: copy it anywhere and run it
 (python >= 3.11, stdlib only, plus `openssl` for X25519).
 
-  paranoiac register --relay URL --provider ID [--label NAME]   # once; alias: enroll
+  paranoiac register --relay URL [--provider ID] [--label NAME]   # once; alias: enroll. No --provider: pick from the relay's public providers
   paranoiac token --owner O --repo R [--perm k=v]... [--reason ...]
   paranoiac git-cred get                  # git credential helper (alias bin: paranoiac-git-cred)
   paranoiac gh ...                        # chain-loads the real gh with GH_TOKEN (alias bin: gh)
@@ -402,8 +402,39 @@ def cache_put(key: str, token: str, expires_at: str) -> None:
 # ---- register (enroll) ---------------------------------------------------------------
 
 
+def list_providers(relay: str) -> list[dict[str, Any]]:
+    try:
+        return (relay_call(f"{relay}/providers") or {}).get("providers", [])
+    except RelayError as e:
+        die(f"could not list providers at {relay}: {e}")
+
+
+def choose_provider(relay: str) -> str:
+    """No --provider: show the providers that chose to be listed. The list comes from the
+    relay and is only a hint, so a human confirms the id against what the provider shows."""
+    found = list_providers(relay)
+    if not found:
+        die(f"{relay} lists no providers (a provider has to opt in: 'public on' in its REPL); pass --provider ID")
+    for i, p in enumerate(found, 1):
+        kinds = ", ".join(f"{k['kind']}@{','.join(k.get('hosts', []))}" for k in p.get("kinds", [])) or "-"
+        print(f"{i}. {p.get('name', '(unnamed)'):<24} {kinds:<28} {p['providerId']}", file=sys.stderr)
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        die("pass --provider ID to choose one")
+    try:
+        n = int(input("provider number: ") or 0)
+        pick = found[n - 1]
+    except (ValueError, IndexError):
+        die("no such provider")
+    print(f"the relay says this is {pick.get('name', 'a provider')}. Check that the provider itself shows this id:\n  {pick['providerId']}", file=sys.stderr)
+    if input("match? [y/N] ").strip().lower() != "y":
+        die("aborted")
+    return pick["providerId"]
+
+
 def cmd_register(a: argparse.Namespace) -> None:
     relay = a.relay.rstrip("/")
+    if not a.provider:
+        a.provider = choose_provider(relay)
     label = a.label or f"{os.environ.get('USER') or 'user'}@{os.uname().nodename}"
     path = state_dir() / "identity.json"
     if path.exists() and not a.force:
@@ -840,7 +871,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("register", aliases=["enroll"], help="enroll this machine with a provider (once)")
     r.add_argument("--relay", required=True)
-    r.add_argument("--provider", required=True)
+    r.add_argument("--provider", help="provider id (omit to list the providers that are public on the relay)")
     r.add_argument("--label")
     r.add_argument("--timeout", type=int, default=600)
     r.add_argument("--force", action="store_true")

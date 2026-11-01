@@ -3,6 +3,7 @@ import type {
   EnrollmentDecision,
   PendingEnrollment,
   PendingRequest,
+  ProviderMeta,
   RequestOutcome,
 } from "@paranoiac/shared";
 import { decodeRequestPayload } from "@paranoiac/shared";
@@ -29,6 +30,7 @@ class FakeRelay implements ProviderRelayPort {
   decisions: EnrollmentDecision[] = [];
   revoked: string[] = [];
   failDecision = false;
+  metas: ProviderMeta[] = [];
 
   async pending() {
     return { requests: [...this.requests], enrollments: [...this.enrollments] };
@@ -44,6 +46,10 @@ class FakeRelay implements ProviderRelayPort {
     if (this.failDecision) throw new Error("relay /enroll/decision failed (500)");
     this.decisions.push(d);
     this.enrollments = this.enrollments.filter((e) => e.enrollId !== d.enrollId);
+    return { ok: true };
+  }
+  async putMeta(m: ProviderMeta) {
+    this.metas.push(m);
     return { ok: true };
   }
   async revokeConsumer(consumerId: string) {
@@ -682,4 +688,41 @@ test("enrollments can't be approved for a period", async () => {
   await daemon.poll();
   await expect(daemon.approve(1, 60_000)).rejects.toThrow(/enrollments are always one-off/);
   expect(daemon.items.size).toBe(1); // still there, not consumed
+});
+
+test("listing: the provider decides; default is not listed, changes are re-sent once", async () => {
+  setConfig(ALLOW_DEVBOX);
+  const { daemon } = await makeDaemon("manual");
+  await daemon.publishMeta();
+  expect(relay.metas).toEqual([{ listed: false, kinds: [{ kind: "github-app", hosts: ["github.com"] }] }]);
+  await daemon.publishMeta();
+  expect(relay.metas).toHaveLength(1); // unchanged: nothing sent
+
+  writeFileSync(cfgPath(), `name: ihate\npublic: true\n` + CONFIG(ALLOW_DEVBOX));
+  await daemon.publishMeta();
+  expect(relay.metas.at(-1)).toMatchObject({ listed: true, name: "ihate" });
+  expect(daemon.listed).toBe(true);
+
+  daemon.setPublic(false); // REPL override beats the config
+  await daemon.publishMeta();
+  expect(relay.metas.at(-1)).toMatchObject({ listed: false, name: "ihate" });
+  expect(daemon.listed).toBe(false);
+  expect(logs.some((l) => /listed on the relay as "ihate"/.test(l))).toBe(true);
+});
+
+test("listing: a relay that rejects the metadata doesn't stop the daemon (warned once); a 401 re-registers", async () => {
+  setConfig(ALLOW_DEVBOX);
+  let reregistered = 0;
+  const { daemon } = await makeDaemon("manual", async () => void reregistered++);
+  relay.putMeta = async () => {
+    throw new RelayError("/provider/meta", 404);
+  };
+  await daemon.publishMeta();
+  await daemon.publishMeta();
+  expect(logs.filter((l) => /could not publish listing/.test(l))).toHaveLength(1);
+
+  relay.putMeta = async () => {
+    throw new RelayError("/provider/meta", 401);
+  };
+  await expect(daemon.publishMeta()).rejects.toMatchObject({ status: 401 });
 });

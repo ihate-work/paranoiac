@@ -1,6 +1,7 @@
 import {
   type AuditEntry,
   type EnrollmentDecision,
+  type ProviderMeta,
   type ProviderPending,
   providerPendingSchema,
   type PushSubscription,
@@ -48,9 +49,10 @@ export class ProviderRelay {
     this.pullToken = token;
   }
 
-  private get<T>(path: string): Promise<T> {
+  private get<T>(path: string, signal?: AbortSignal): Promise<T> {
     return json(this.fetch, `${this.base}${path}`, path.split("?")[0]!, {
       headers: { authorization: `Bearer ${this.pullToken}` },
+      signal,
     });
   }
 
@@ -63,8 +65,17 @@ export class ProviderRelay {
   }
 
   /** Everything awaiting this provider. `waitSeconds` > 0 long-polls (W caps it at 25). */
-  async pending(waitSeconds = 0): Promise<ProviderPending> {
-    return providerPendingSchema.parse(await this.get(`/pending?wait=${waitSeconds}`));
+  async pending(waitSeconds = 0, signal?: AbortSignal): Promise<ProviderPending> {
+    return providerPendingSchema.parse(await this.get(`/pending?wait=${waitSeconds}`, signal));
+  }
+
+  /** Publish (or withdraw) this provider's self-description; `listed` is its choice alone. */
+  putMeta(meta: ProviderMeta): Promise<{ ok: boolean }> {
+    return json(this.fetch, `${this.base}/provider/meta`, "/provider/meta", {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: `Bearer ${this.pullToken}` },
+      body: JSON.stringify(meta),
+    });
   }
 
   decideEnrollment(decision: EnrollmentDecision): Promise<{ ok: boolean }> {
@@ -87,7 +98,6 @@ export class ProviderRelay {
 }
 
 /** The slice of the relay a provider front-end uses; tests substitute an in-memory one. */
-export type ProviderRelayPort = Pick<
-  ProviderRelay,
-  "pending" | "decideEnrollment" | "postOutcome" | "revokeConsumer" | "audit"
->;
+export type ProviderRelayPort =
+  & Pick<ProviderRelay, "pending" | "decideEnrollment" | "postOutcome" | "revokeConsumer" | "audit">
+  & Partial<Pick<ProviderRelay, "putMeta">>;

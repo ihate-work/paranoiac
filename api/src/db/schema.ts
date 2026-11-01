@@ -18,6 +18,11 @@ export const providers = sqliteTable("providers", {
   publicKey: text("public_key").notNull(),
   /** Optional JSON WebPush subscription. Headless providers long-poll instead. */
   pushSubscription: text("push_subscription"),
+  /** The provider's own choice to appear in `GET /providers` (default: not listed). */
+  listed: integer("listed", { mode: "boolean" }).notNull().default(false),
+  /** Self-asserted display name and `[{kind, hosts}]` JSON; hints only, never authenticated. */
+  name: text("name"),
+  kinds: text("kinds"),
   /** SHA-256 hex of the pull-token issued at registration (never stored raw). */
   pullTokenHash: text("pull_token_hash").notNull().unique(),
   createdAt: text("created_at").notNull().default(sql`(current_timestamp)`),

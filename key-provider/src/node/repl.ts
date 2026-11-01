@@ -5,6 +5,7 @@ import { type Daemon, type Item, type Mode, parseDuration } from "./daemon";
 const HELP = `commands:
   ls                     pending requests and enrollments
   show <n>               details of one item
+  public [on|off]      list this provider on the relay so "paranoiac register --relay URL" finds it (default: off)
   approve <n> | a <n>    approve (enrollment: only after comparing the fingerprint!)
   approve <n> for 30m    approve a request and keep approving the same consumer/repo
                          (no more permissions) for 30m / 2h (max 24h); see: grants
@@ -15,7 +16,7 @@ const HELP = `commands:
   audit [n]              recent outcomes recorded by the relay
   policy                 the current policy rules
   info                   provider id + how to enroll a consumer
-  help | quit`;
+  help | quit | exit     (Ctrl-D / Ctrl-C also quit at a terminal)`;
 
 const ago = (s: number) => {
   const d = Math.max(0, Math.floor(Date.now() / 1000) - s);
@@ -73,6 +74,11 @@ export class Repl {
   ) {
     this.tty = Boolean((io.output as { isTTY?: boolean }).isTTY);
     this.rl = createInterface({ input: io.input, output: io.output, terminal: this.tty });
+    // In a terminal readline swallows Ctrl-C (raw mode), so it has to quit explicitly.
+    this.rl.on("SIGINT", () => {
+      this.quit = true;
+      this.rl.close();
+    });
     this.updatePrompt();
   }
 
@@ -111,6 +117,9 @@ export class Repl {
       this.rl.prompt();
     }
     this.rl.close();
+    // Ctrl-D at a terminal means quit. Input that just ends (stdin is /dev/null under a
+    // supervisor) must not stop the daemon, so only a human at a tty gets this.
+    if (this.tty) this.quit = true;
   }
 
   close() {
@@ -191,6 +200,19 @@ export class Repl {
       case "d":
         for (const a of args.length ? args : [""]) out(await this.daemon.deny(this.num(a)));
         return true;
+      case "public": {
+        if (args[0]) {
+          if (args[0] !== "on" && args[0] !== "off") throw new Error("usage: public [on|off]");
+          this.daemon.setPublic(args[0] === "on");
+          await this.daemon.publishMeta();
+        }
+        out(
+          this.daemon.listed
+            ? "public: ON (listed on the relay; anyone who can reach it can see the name and kinds)"
+            : "public: off (reachable only by provider id)",
+        );
+        return true;
+      }
       case "mode": {
         if (args[0]) {
           if (args[0] !== "auto" && args[0] !== "manual") {

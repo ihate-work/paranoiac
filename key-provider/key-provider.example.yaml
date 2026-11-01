@@ -21,3 +21,8 @@ policy:
 #    repos: ["acme/*", "me/widgets"]  # owner/repo globs
 #    maxPermissions: { contents: write }   # ceiling; omitted = only contents: read
 #    action: allow                  # allow (default) | deny
+
+# Optional: list this provider on the relay so `paranoiac register --relay URL`
+# (no --provider) can find it. Off by default; also togglable with `public on|off` in the REPL.
+# name: my-devbox
+# public: false

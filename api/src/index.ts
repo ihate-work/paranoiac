@@ -4,6 +4,7 @@ import {
   enrollmentDecisionSchema,
   enrollmentRequestSchema,
   providerIdSchema,
+  providerMetaSchema,
   providerRegistrationSchema,
   requestOutcomeSchema,
   signedTokenRequestSchema,
@@ -117,6 +118,34 @@ app.post("/provider/register", guard("/provider/register"), async (c) => {
   });
   // Returned once; the provider stores it. W keeps only the hash.
   return c.json({ providerId, pullToken });
+});
+
+/** The provider sets (or withdraws) its listing; authenticated by its pull-token. */
+app.put("/provider/meta", async (c) => {
+  const provider = await authProvider(c);
+  if (!provider) return c.json({ error: "Unauthorized" }, 401);
+  const parsed = providerMetaSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: "Invalid metadata", issues: parsed.error.issues }, 400);
+  const { listed, name, kinds } = parsed.data;
+  await drizzle(c.env.DB).update(providers).set({
+    listed,
+    name: name ?? null,
+    kinds: JSON.stringify(kinds),
+  }).where(eq(providers.providerId, provider.providerId));
+  return c.json({ ok: true });
+});
+
+/** Only providers that opted in. Unlisted ones stay reachable by id, as before. */
+app.get("/providers", guard("/providers"), async (c) => {
+  const rows = await drizzle(c.env.DB).select().from(providers).where(eq(providers.listed, true))
+    .orderBy(providers.createdAt).limit(100);
+  return c.json({
+    providers: rows.map((r) => ({
+      providerId: r.providerId,
+      ...(r.name ? { name: r.name } : {}),
+      kinds: r.kinds ? JSON.parse(r.kinds) : [],
+    })),
+  });
 });
 
 app.get("/provider/:id", async (c) => {

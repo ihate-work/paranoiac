@@ -158,6 +158,29 @@ export const providerRegistrationSchema = z.object({
   pushSubscription: pushSubscriptionSchema.optional(),
 });
 
+/**
+ * What a provider says about itself. `listed` is the provider's own choice to appear in
+ * `GET /providers`; everything here is an unauthenticated hint (a relay can edit or hide
+ * it), so a consumer still pins the provider by id and confirms it out of band.
+ */
+export const providerMetaSchema = z.object({
+  listed: z.boolean(),
+  name: z.string().min(1).max(64).optional(),
+  kinds: z.array(z.object({
+    kind: z.string().min(1).max(32),
+    hosts: z.array(z.string().min(1).max(253)).max(10),
+  })).max(10).default([]),
+});
+
+/** `GET /providers`: only providers that chose to be listed. */
+export const providerListSchema = z.object({
+  providers: z.array(z.object({
+    providerId: providerIdSchema,
+    name: z.string().optional(),
+    kinds: providerMetaSchema.shape.kinds,
+  })),
+});
+
 /** consumer → W: ask a provider to accept this consumer. */
 export const enrollmentRequestSchema = z.object({
   providerId: providerIdSchema,
@@ -296,6 +319,8 @@ export type Scope = z.infer<typeof scopeSchema>;
 export type TokenRequestBody = z.infer<typeof tokenRequestBodySchema>;
 export type SignedTokenRequest = z.infer<typeof signedTokenRequestSchema>;
 export type PushSubscription = z.infer<typeof pushSubscriptionSchema>;
+export type ProviderMeta = z.infer<typeof providerMetaSchema>;
+export type ProviderList = z.infer<typeof providerListSchema>;
 export type ProviderRegistration = z.infer<typeof providerRegistrationSchema>;
 export type EnrollmentRequest = z.infer<typeof enrollmentRequestSchema>;
 export type EnrollmentDecision = z.infer<typeof enrollmentDecisionSchema>;

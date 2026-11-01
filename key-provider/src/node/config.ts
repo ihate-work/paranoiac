@@ -36,6 +36,10 @@ export const configSchema = z.object({
   /** State file path (identity, pull-token, enrolled consumers). Default: next to the config. */
   state: z.string().optional(),
   mode: z.enum(["manual", "auto"]).default("manual"),
+  /** Shown to consumers that list the relay's providers (only if `public`). */
+  name: z.string().min(1).max(64).optional(),
+  /** List this provider on the relay (`GET /providers`) so `paranoiac register --relay URL` can find it. Default: no. */
+  public: z.boolean().default(false),
   /**
    * Named provider instances: `providers: { <name>: { type: github-app, … } }`.
    * `type` defaults to the name, so `github-app: { appId, … }` still works.

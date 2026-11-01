@@ -463,6 +463,29 @@ test(
   60_000,
 );
 
+test("register --relay alone lists only the providers that chose to be public", async () => {
+  const home = { PARANOIAC_HOME: join(t.home, "lister") };
+  const none = await runCli(["register", "--relay", t.relayUrl], home).done;
+  expect(none.code).toBe(1);
+  expect(none.stderr).toMatch(/lists no providers/);
+
+  t.daemon.setPublic(true); // the provider's own choice; the run loop publishes it
+  for (let i = 0;; i++) {
+    const r = await fetch(`${t.relayUrl}/providers`);
+    const ps = ((await r.json()) as { providers: { providerId: string }[] }).providers;
+    if (ps.some((p) => p.providerId === providerId())) break;
+    if (i > 100) throw new Error("provider never appeared in /providers");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const listed = await runCli(["register", "--relay", t.relayUrl], home).done;
+  expect(listed.code).toBe(1); // no tty here, so it can't ask which one
+  expect(listed.stderr).toContain(providerId());
+  expect(listed.stderr).toMatch(/github-app@127\.0\.0\.1/);
+  expect(listed.stderr).toMatch(/pass --provider/);
+  expect(existsSync(join(t.home, "lister", "identity.json"))).toBe(false);
+  t.daemon.setPublic(false);
+}, 60_000);
+
 test("audit: the relay recorded issued / denied / error outcomes with scope but no token", async () => {
   const rows = await t.daemon.audit(50);
   const outcomes = new Set(rows.map((r) => r.outcome));
