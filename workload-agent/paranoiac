@@ -6,7 +6,7 @@ A key-provider (the browser device, or the headless daemon) approves each reques
 through a blind relay. This file is the whole client: copy it anywhere and run it
 (python >= 3.11, stdlib only, plus `openssl` for X25519).
 
-  paranoiac register --relay URL [--provider ID] [--label NAME]   # once; alias: enroll. No --provider: pick from the relay's public providers
+  paranoiac register --relay URL [--provider ID] [--label NAME]   # once. No --provider: pick from the relay's public providers
   paranoiac token --owner O --repo R [--perm k=v]... [--reason ...]
   paranoiac git-cred get                  # git credential helper (alias bin: paranoiac-git-cred)
   paranoiac gh ...                        # sets GH_TOKEN, execs the real gh, nothing else (alias bin: gh)
@@ -967,7 +967,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("-v", "--verbose", action="count", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    r = sub.add_parser("register", parents=[common], aliases=["enroll"], help="enroll this machine with a provider (once)")
+    r = sub.add_parser("register", parents=[common], help="enroll this machine with a provider (once)")
     r.add_argument("--relay", help="relay URL (default: $PARANOIAC_RELAY)")
     r.add_argument("--provider", help="provider id (default: $PARANOIAC_PROVIDER; if neither, list the providers that are public on the relay)")
     r.add_argument("--label")

@@ -11,7 +11,7 @@ decided plan; items marked **(confirm)** are my assumptions, not yet yours.
 | Crypto | HKDF/HMAC/SHA-256 via `hmac`/`hashlib`. **X25519 via `openssl`**, secrets only over pipes/fds (never argv, never temp files). **AES-256-CBC decrypt in pure Python** (the CLI only takes `-K` on argv). |
 | Layout | Hand-written single file `workload-agent/paranoiac`, sectioned internally. Tests load it by path (`importlib`). No build step, no drift. |
 | Name | `paranoiac` replaces `cmiw`. **Fresh identity format**: you re-enroll. `cmiw` and its tests are deleted once the new one passes the same full-stack suite. |
-| `register` | `enroll` renamed (X25519 enroll, fingerprint, human approves at the provider). `enroll` stays as an alias. No relay change for this. |
+| `register` | `enroll` renamed, alias dropped (X25519 enroll, fingerprint, human approves at the provider). No relay change for this. |
 | First cut | `install` (versioned upgrade), `gh` chain loader, `alias` + `git-cred`, `status`/`doctor`. |
 | gh scoping | `-R/--repo`, then `GH_REPO`, then the cwd's git `origin`, else fail. Token cached 0600 by owner/repo/perms, reused until 5 min before expiry. |
 | Time | Absolute instants (RFC 3339 UTC) everywhere on the wire, never relative periods. See "Deadlines". |
@@ -20,7 +20,7 @@ decided plan; items marked **(confirm)** are my assumptions, not yet yours.
 
 ```
 paranoiac install [--dest DIR] [--overwrite]     # default ~/.local/bin
-paranoiac register --relay URL --provider ID [--label N] [--force]   # alias: enroll
+paranoiac register --relay URL --provider ID [--label N] [--force]
 paranoiac status                                  # = doctor
 paranoiac alias [--install NAME | --install-all]
 paranoiac git-cred get                            # alias bin: paranoiac-git-cred
