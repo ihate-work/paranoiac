@@ -120,3 +120,18 @@ test("unknown keys are rejected instead of silently ignored", async () => {
     }).success,
   ).toBe(false);
 });
+
+test("default allow mints what no rule denies; the trace lists every step", () => {
+  const p = policy({
+    default: "allow",
+    rules: [{ label: "devbox", provider: "github-app", repos: ["acme/secret"], action: "deny" }],
+  });
+  const d = evaluate(p, who, scope("w"));
+  expect(d).toMatchObject({ action: "allow", reason: "no rule matched; default allow" });
+  expect(d.trace).toHaveLength(2);
+  expect(d.trace[0]).toContain("rule #0");
+  expect(d.trace[0]).toContain("not in its repos");
+  expect(d.trace[1]).toBe("no rule matched → default allow");
+  expect(evaluate(p, who, scope("secret")).action).toBe("deny");
+  expect(evaluate(policy({ default: "allow" }), who, scope("w")).trace).toEqual(["no rules → default allow"]);
+});

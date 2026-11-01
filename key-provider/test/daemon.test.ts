@@ -261,6 +261,12 @@ test("manual mode: every verified request waits for a human, with the policy sho
   expect(relay.outcomes).toEqual([]);
   const item = [...daemon.items.values()][0]!;
   expect(item).toMatchObject({ kind: "request", advice: { action: "allow" } });
+  if (item.kind !== "request") throw new Error("not a request");
+  expect(item.steps.map((t) => t.replace(/ \(.*?\)/, ""))).toEqual([
+    expect.stringContaining("policy: rule #0"),
+    expect.stringContaining("mode manual: policy is advice only"),
+    "no live grant covers it",
+  ]);
 
   expect(await daemon.approve(item.n)).toMatch(/token issued/);
   const out = relay.outcomes[0]!;

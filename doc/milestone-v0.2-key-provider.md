@@ -88,7 +88,7 @@ providers:
     privateKey: ~/keys/app.pem # plain file path, read at each mint
 # apiBase: https://api.github.com   # override for tests / GHES
 policy:
-  default: deny # for unmatched requests: deny | ask
+  default: deny # for unmatched requests: deny | ask | allow
   rules: # first match wins
     - label: devbox-agent # consumer label (+ optional `consumerId: c_…` pin)
       provider: github-app

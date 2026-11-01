@@ -23,8 +23,11 @@ export const ruleSchema = z.object({
 }).strict(); // a typo'd key must fail, not silently widen the rule
 
 export const policySchema = z.object({
-  /** For requests no rule matches. `ask` hands them to the REPL (semi-auto). */
-  default: z.enum(["deny", "ask"]).default("deny"),
+  /**
+   * For requests no rule matches. `ask` hands them to the REPL (semi-auto); `allow` mints
+   * everything no rule denies (full auto, in auto mode) — a dangerous setting, never the default.
+   */
+  default: z.enum(["deny", "ask", "allow"]).default("deny"),
   // `rules:` with nothing under it (e.g. only comments) is YAML null: treat as empty.
   rules: z.preprocess((v) => v ?? undefined, z.array(ruleSchema).default([])),
 }).strict();
@@ -37,6 +40,8 @@ export type PolicyDecision = {
   /** Index of the matching rule, if any. */
   rule?: number;
   reason: string;
+  /** Every step taken to get here, one line each: the rules tried, then the default. */
+  trace: string[];
 };
 
 const LEVEL: Record<string, number> = { read: 1, write: 2, admin: 3 };
@@ -53,35 +58,65 @@ export function permissionsWithin(requested: GithubPermissions, max: GithubPermi
   );
 }
 
-function matches(rule: Rule, who: { label: string; consumerId: string }, scope: Scope): boolean {
-  if (rule.label !== undefined && rule.label !== who.label) return false;
-  if (rule.consumerId !== undefined && rule.consumerId !== who.consumerId) return false;
-  if (rule.provider !== scope.provider) return false;
-  const slug = `${scope.owner}/${scope.repo}`;
-  if (!rule.repos.some((g) => globToRegExp(g).test(slug))) return false;
-  if (rule.action === "allow") {
-    const requested = scope.permissions ?? DEFAULT_GITHUB_PERMISSIONS;
-    const ceiling = rule.maxPermissions ?? (DEFAULT_GITHUB_PERMISSIONS as GithubPermissions);
-    if (!permissionsWithin(requested as GithubPermissions, ceiling)) return false;
-  }
-  return true;
+function describeRule(rule: Rule, i: number): string {
+  const who = [
+    rule.label !== undefined ? `label=${rule.label}` : undefined,
+    rule.consumerId !== undefined ? `consumerId=${rule.consumerId}` : undefined,
+  ].filter(Boolean).join(" ") || "any consumer";
+  return `rule #${i} (${rule.action}; ${who}; repos ${rule.repos.join(",") || "(none)"})`;
 }
+
+/** `undefined` if the rule matches, else the first reason it does not. */
+function mismatch(
+  rule: Rule,
+  who: { label: string; consumerId: string },
+  scope: Scope,
+): string | undefined {
+  if (rule.label !== undefined && rule.label !== who.label) {
+    return `label is "${who.label}", not "${rule.label}"`;
+  }
+  if (rule.consumerId !== undefined && rule.consumerId !== who.consumerId) {
+    return `consumerId is ${who.consumerId}`;
+  }
+  if (rule.provider !== scope.provider) return `provider is ${scope.provider}`;
+  const slug = `${scope.owner}/${scope.repo}`;
+  if (!rule.repos.some((g) => globToRegExp(g).test(slug))) return `repo ${slug} not in its repos`;
+  if (rule.action === "allow") {
+    const requested = (scope.permissions ?? DEFAULT_GITHUB_PERMISSIONS) as GithubPermissions;
+    const ceiling = rule.maxPermissions ?? (DEFAULT_GITHUB_PERMISSIONS as GithubPermissions);
+    if (!permissionsWithin(requested, ceiling)) {
+      return `permissions ${fmtPerms(requested)} exceed its ceiling ${fmtPerms(ceiling)}`;
+    }
+  }
+  return undefined;
+}
+
+const fmtPerms = (p: GithubPermissions) =>
+  Object.entries(p).map(([k, v]) => `${k}=${v}`).join(",") || "(none)";
 
 export function evaluate(
   policy: Policy,
   who: { label: string; consumerId: string },
   scope: Scope,
 ): PolicyDecision {
+  const trace: string[] = [];
   for (let i = 0; i < policy.rules.length; i++) {
     const rule = policy.rules[i]!;
-    if (matches(rule, who, scope)) {
-      return { action: rule.action, rule: i, reason: `rule #${i} (${rule.action})` };
+    const why = mismatch(rule, who, scope);
+    if (why === undefined) {
+      trace.push(`${describeRule(rule, i)}: match → ${rule.action}`);
+      return { action: rule.action, rule: i, reason: `rule #${i} (${rule.action})`, trace };
     }
+    trace.push(`${describeRule(rule, i)}: no — ${why}`);
   }
+  trace.push(
+    policy.rules.length
+      ? `no rule matched → default ${policy.default}`
+      : `no rules → default ${policy.default}`,
+  );
   return {
     action: policy.default,
-    reason: policy.default === "ask"
-      ? "no rule matched; default ask"
-      : "no rule matched; default deny",
+    reason: `no rule matched; default ${policy.default}`,
+    trace,
   };
 }

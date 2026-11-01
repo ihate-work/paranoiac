@@ -11,9 +11,13 @@ dev:
 	pnpm --parallel --filter @paranoiac/api --filter @paranoiac/webui dev
 
 # Only the relay (wrangler dev on :8787), with the local D1 migrated first.
+# Opt-in: `make api HOST=0.0.0.0` (wrangler --ip) and/or `PORT=8799` (--port). Default: localhost:8787.
+# SECURITY: only bind 0.0.0.0 on a trusted network (tailnet/LAN). The open endpoints (/request,
+# /enroll, /provider/register) are per-IP rate limited and the relay is unauthenticated for
+# consumers; the limiter keys on cf-connecting-ip, which is empty locally, so all clients share one bucket.
 api:
 	pnpm --filter @paranoiac/api db:migrate:local
-	pnpm --filter @paranoiac/api dev --var LOG_REQUESTS:1
+	pnpm --filter @paranoiac/api dev --var LOG_REQUESTS:1 $(if $(HOST),--ip $(HOST)) $(if $(PORT),--port $(PORT))
 
 # Wipe the local relay database (registered providers, enrollments, audit). Needed when
 # the schema was regenerated while v0.x was undeployed.

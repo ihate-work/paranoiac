@@ -14,7 +14,7 @@ providers:
 # apiBase: https://api.github.com           # override for GHES / tests
 
 policy:
-  default: deny # unmatched requests: deny | ask (ask = hand to the REPL)
+  default: deny # unmatched requests: deny | ask (hand to the REPL) | allow (DANGEROUS: full auto in auto mode; put deny rules first)
   rules: [] # first match wins. Example:
 #  - label: devbox-agent            # consumer label as shown at enrollment (+ optional `consumerId: c_…` pin)
 #    provider: github-app

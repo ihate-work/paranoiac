@@ -52,6 +52,8 @@ function detail(item: Item): string {
     `  scope        ${item.description}`,
     `  reason       ${r.body.reason ?? "(none given)"}`,
     `  policy       ${item.advice.action} — ${item.advice.reason}`,
+    `  steps`,
+    ...item.steps.map((t) => `    ${t}`),
     `  source ip    ${r.observedIp ?? "?"} (relay-asserted)`,
     `  issued       ${ago(r.body.issuedAt)}`,
   ].join("\n");

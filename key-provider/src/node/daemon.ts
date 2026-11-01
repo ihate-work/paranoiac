@@ -33,6 +33,8 @@ export interface RequestItem {
   description: string;
   /** What the policy says (advisory in manual mode). */
   advice: PolicyDecision;
+  /** How it got here, in order: policy rules, mode, grants. Shown by `show`. */
+  steps: string[];
 }
 
 export interface EnrollItem {
@@ -282,44 +284,61 @@ export class Daemon {
     const description = providers[v.request.body.scope.provider]?.describe(v.request.body.scope)
       ?? `${v.request.body.scope.provider} (not configured)`;
     const advice: PolicyDecision = error
-      ? { action: "ask", reason: "config invalid; failing closed" }
+      ? {
+        action: "ask",
+        reason: "config invalid; failing closed",
+        trace: [`config invalid (${error}) → ask`],
+      }
       : evaluate(
         config.policy,
         { label: v.request.consumer.label, consumerId: v.request.consumer.consumerId },
         v.request.body.scope,
       );
+    const steps = [...advice.trace.map((t) => `policy: ${t}`)];
+    const who = `"${v.request.consumer.label}" ${description}`;
+    const trace = () => steps.map((t) => `    ${t}`).join("\n");
 
     if (this.mode === "auto" && advice.action !== "ask") {
-      const who = `"${v.request.consumer.label}" ${description}`;
+      steps.push(`mode auto: policy says ${advice.action}, no human involved`);
       if (advice.action === "allow") {
         const outcome = await approve(v.request, providers, this.recorder(v.request));
         await this.d.relay.postOutcome(outcome);
-        this.log(
-          `auto: ${outcome.status}${
-            outcome.status === "error" ? ` (${outcome.detail})` : ""
-          } ${who} [${advice.reason}]`,
-        );
+        steps.push(`minted: ${outcome.status}${outcome.status === "error" ? ` (${outcome.detail})` : ""}`);
+        this.log(`auto: ${outcome.status} ${who} [${advice.reason}]\n${trace()}`);
       } else {
         await this.d.relay.postOutcome(deny(v.request));
-        this.log(`auto: denied ${who} [${advice.reason}]`);
+        steps.push("denied");
+        this.log(`auto: denied ${who} [${advice.reason}]\n${trace()}`);
       }
       return;
     }
+    steps.push(
+      this.mode === "auto"
+        ? "mode auto: policy says ask → waiting for you"
+        : `mode manual: policy is advice only (${advice.action}) → waiting for you`,
+    );
 
     // A live grant (the human said "keep approving this") settles it, unless an
     // explicit policy `deny` rule covers it or the config is currently broken.
     const explicitDeny = advice.action === "deny" && advice.rule !== undefined;
     const grant = error || explicitDeny ? undefined : this.matchingGrant(v.request);
     if (grant) {
+      steps.push(`grant #${grant.id} covers it (${this.remaining(grant)} left) → approve`);
       const outcome = await approve(v.request, providers, this.recorder(v.request));
       await this.d.relay.postOutcome(outcome);
+      steps.push(`minted: ${outcome.status}${outcome.status === "error" ? ` (${outcome.detail})` : ""}`);
       this.log(
         `grant #${grant.id}: ${outcome.status}${
           outcome.status === "error" ? ` (${outcome.detail})` : ""
-        } "${v.request.consumer.label}" ${description} (${this.remaining(grant)} left)`,
+        } ${who} (${this.remaining(grant)} left)\n${trace()}`,
       );
       return;
     }
+    steps.push(
+      error ? "no grant check: config invalid"
+        : explicitDeny ? "no grant check: an explicit deny rule matched"
+        : "no live grant covers it",
+    );
 
     const item: RequestItem = {
       kind: "request",
@@ -328,10 +347,11 @@ export class Daemon {
       request: v.request,
       description,
       advice,
+      steps,
     };
     this.items.set(item.n, item);
     this.log(
-      `request #${item.n} "${v.request.consumer.label}" ${description} — policy: ${advice.action} (${advice.reason})`,
+      `request #${item.n} ${who} — policy: ${advice.action} (${advice.reason})\n${trace()}`,
     );
     this.d.notify?.(item);
   }

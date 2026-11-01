@@ -116,6 +116,12 @@ export async function main(
     );
   }
 
+  if (mode === "auto" && config.policy.default === "allow") {
+    io.stdout.write(
+      "!! policy.default is ALLOW: every request no rule denies is minted. Add `action: deny` rules.\n\n",
+    );
+  }
+
   const loop = daemon.run(abort.signal);
 
   if (useRepl) {
