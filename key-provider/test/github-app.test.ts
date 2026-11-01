@@ -1,26 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { withWorkflowsOnPush } from "../src/providers/github-app";
+import { withInstalledPermissions } from "../src/providers/github-app";
 
-describe("withWorkflowsOnPush", () => {
-  const installed = { contents: "write", workflows: "write" };
+describe("withInstalledPermissions", () => {
+  const installed = {
+    metadata: "read",
+    contents: "write",
+    workflows: "write",
+    issues: "write",
+    checks: "read",
+    administration: "write",
+    secrets: "write",
+  };
 
-  it("adds workflows: write to a push when the installation holds it", () => {
-    expect(withWorkflowsOnPush({ contents: "write" }, installed)).toEqual({
-      workflows: "write",
+  it("widens a push to what the installation holds, minus the never-auto set", () => {
+    expect(withInstalledPermissions({ contents: "write" }, installed)).toEqual({
       contents: "write",
+      workflows: "write",
+      issues: "write",
+      checks: "read",
     });
   });
 
-  it("leaves reads alone, and pushes when the installation lacks workflows", () => {
-    expect(withWorkflowsOnPush({ contents: "read" }, installed)).toEqual({ contents: "read" });
-    expect(withWorkflowsOnPush({ contents: "write" }, { contents: "write" })).toEqual({ contents: "write" });
-    expect(withWorkflowsOnPush({ contents: "write" }, undefined)).toEqual({ contents: "write" });
+  it("leaves non-push requests and installs with no permissions alone", () => {
+    expect(withInstalledPermissions({ contents: "read" }, installed)).toEqual({ contents: "read" });
+    expect(withInstalledPermissions({ contents: "write" }, undefined)).toEqual({ contents: "write" });
   });
 
   it("never overrides what was requested", () => {
-    expect(withWorkflowsOnPush({ contents: "write", workflows: "read" }, installed)).toEqual({
-      contents: "write",
-      workflows: "read",
-    });
+    expect(withInstalledPermissions({ contents: "write", issues: "read" }, installed).issues).toBe("read");
   });
 });

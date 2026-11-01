@@ -15,18 +15,24 @@ export interface GithubAppOptions {
   now?: () => number;
 }
 
+/** Never folded into a push token automatically: they reach past the repo's code and CI. */
+const NEVER_AUTO = new Set(["administration", "secrets", "environments"]);
+
 /**
- * A push (`contents: write`) also gets `workflows: write` when the installation holds it:
- * GitHub rejects any push touching `.github/workflows/*` otherwise, and git can't ask for it.
- * Never overrides what was requested; the installation's own grant is the ceiling.
+ * A push-grade request (`contents: write`: what git and gh ask for, and neither can name more)
+ * is widened to everything the installation holds, minus NEVER_AUTO. GitHub rejects workflow
+ * pushes, `gh issue list` etc. otherwise. Never overrides what was requested; the installation's
+ * own grant is the ceiling, and the token stays scoped to the one repo.
  */
-export function withWorkflowsOnPush(
+export function withInstalledPermissions(
   requested: Record<string, string>,
   installed: Record<string, string> | undefined,
 ): Record<string, string> {
-  return requested.contents === "write" && installed?.workflows === "write"
-    ? { workflows: "write", ...requested }
-    : requested;
+  if (requested.contents !== "write" || !installed) return requested;
+  const extra = Object.fromEntries(
+    Object.entries(installed).filter(([k, v]) => !NEVER_AUTO.has(k) && k !== "metadata"),
+  );
+  return { ...extra, ...requested };
 }
 
 export interface MintParams {
@@ -70,7 +76,7 @@ export async function mintInstallationToken(p: MintParams): Promise<MintedKey> {
   const body: { repositories: string[]; permissions?: Record<string, string> } = {
     repositories: [p.repo],
   };
-  if (p.permissions) body.permissions = withWorkflowsOnPush(p.permissions, inst.permissions);
+  if (p.permissions) body.permissions = withInstalledPermissions(p.permissions, inst.permissions);
 
   const tokRes = await f(`${api}/app/installations/${installationId}/access_tokens`, {
     method: "POST",
@@ -104,9 +110,7 @@ export function createGithubAppProvider(o: GithubAppOptions): KeyProvider {
       if (scope.provider !== "github-app") return `unsupported scope ${scope.provider}`;
       const perms = scope.permissions ?? DEFAULT_GITHUB_PERMISSIONS;
       const list = Object.entries(perms).map(([k, v]) => `${k}=${v}`).join(",");
-      const push = perms.contents === "write" && perms.workflows === undefined
-        ? " (+workflows=write if the app holds it)"
-        : "";
+      const push = perms.contents === "write" ? " (+ everything else the app holds, minus administration/secrets/environments)" : "";
       return `github-app ${scope.owner}/${scope.repo} ${list}${push}`;
     },
     async mint(scope: Scope) {
