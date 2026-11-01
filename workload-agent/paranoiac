@@ -14,6 +14,9 @@ through a blind relay. This file is the whole client: copy it anywhere and run i
   paranoiac alias [--install NAME | --install-all]
   paranoiac status                        # doctor
 
+Options: -v logs at info, -vv at debug (default: warnings and errors only; PARANOIAC_LOG sets the
+default, and is the only knob for the gh loader, whose args belong to gh).
+
 Enrollment agrees a secret (PSK) with the provider via X25519; it never crosses the
 relay. State lives in $PARANOIAC_HOME (default ~/.config/paranoiac): identity.json and
 tokens.json, both 0600. PARANOIAC_CONSUMER_ID / PARANOIAC_PSK / PARANOIAC_WORKER_URL
@@ -74,20 +77,32 @@ def die(msg: str) -> NoReturn:
     raise Die(msg)
 
 
+def say(msg: str, *args: object) -> None:
+    """User-facing progress and results (fingerprint, 'awaiting approval', 'installed …'):
+    always printed to stderr, whatever the log level. stdout stays machine-readable."""
+    print(f"{NAME}: {msg % args if args else msg}", file=sys.stderr, flush=True)
+
+
+LEVELS = {0: logging.WARNING, 1: logging.INFO}
+
+
+def set_verbosity(v: int) -> None:
+    """Default WARN (or PARANOIAC_LOG); -v INFO; -vv DEBUG. A flag only ever makes it chattier."""
+    base = getattr(logging, os.environ.get("PARANOIAC_LOG", "warning").upper(), logging.WARNING)
+    log.setLevel(min(base, LEVELS.get(v, logging.DEBUG)))
+
+
 def setup_logging() -> None:
-    level = os.environ.get("PARANOIAC_LOG", "info").upper()
     h = logging.StreamHandler(sys.stderr)
 
     class Fmt(logging.Formatter):
         def format(self, r: logging.LogRecord) -> str:
-            msg = r.getMessage()
-            return f"{NAME}: {msg}" if r.levelno <= logging.INFO and r.levelno != logging.DEBUG \
-                else f"{NAME}: {r.levelname.lower()}: {msg}"
+            return f"{NAME}: {r.levelname.lower()}: {r.getMessage()}"
 
     h.setFormatter(Fmt())
     log.addHandler(h)
-    log.setLevel(getattr(logging, level, logging.INFO))
     log.propagate = False
+    set_verbosity(0)
 
 
 # ---- providers (what a host means) -------------------------------------------------
@@ -162,6 +177,7 @@ def _openssl(args: list[str], stdin: bytes = b"", fds: tuple[bytes, ...] = ()) -
         for i, r in enumerate(rs):
             argv = [a.replace("{%d}" % i, f"/dev/fd/{r}") for a in argv]
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C"}
+        log.debug("openssl %s", " ".join(a for a in args if not a.startswith("{")))
         p = subprocess.run(argv, input=stdin, capture_output=True, env=env, pass_fds=rs, timeout=15)
     except FileNotFoundError:
         die("openssl not found (needed for X25519)")
@@ -303,6 +319,7 @@ class RelayError(Exception):
 
 def relay_call(url: str, body: Any = None, timeout: float = 20) -> Any:
     data = None if body is None else json.dumps(body).encode()
+    log.debug("%s %s", "GET" if data is None else "POST", url)
     req = urllib.request.Request(url, data=data, headers={"content-type": "application/json"} if data else {})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -441,6 +458,7 @@ def cmd_register(a: argparse.Namespace) -> None:
     if path.exists() and not a.force:
         die(f"already enrolled ({path}); use --force to replace it")
 
+    log.info("registering with provider %s at %s", a.provider, relay)
     # 1. Fetch the provider's key and pin it to the id the user gave us. A relay that
     #    swaps the key cannot also forge a matching id.
     try:
@@ -464,9 +482,9 @@ def cmd_register(a: argparse.Namespace) -> None:
         relay_call(f"{relay}/enroll", {"providerId": a.provider, "enrollId": enroll_id, "label": label, "publicKey": c_pub})
     except RelayError as e:
         die(f"failed to submit enrollment: {e}")
-    log.info('enrollment submitted as "%s".', label)
-    log.info("fingerprint  %s", fp)
-    log.info("approve it on the provider ONLY if it shows this same fingerprint. Waiting…")
+    say('enrollment submitted as "%s".', label)
+    say("fingerprint  %s", fp)
+    say("approve it on the provider ONLY if it shows this same fingerprint. Waiting…")
 
     # 3. Wait for the provider's decision.
     waited, fails, resp = 0.0, 0, {}
@@ -489,7 +507,8 @@ def cmd_register(a: argparse.Namespace) -> None:
         if waited >= a.timeout:
             die(f"timed out after {a.timeout}s waiting for the provider to approve (is it running? approve in its REPL: 'ls', then 'approve <n>')")
         if int(waited) % 30 < POLL_INTERVAL and int(waited) >= 30:
-            log.info("still waiting for approval (%ds of %ds)…", waited, a.timeout)
+            say("still waiting for approval (%ds of %ds)…", waited, a.timeout)
+        log.debug("enrollment still pending (%ss)", waited)
         time.sleep(POLL_INTERVAL)
 
     # 4. Agree the PSK, then check the provider's key confirmation before trusting it.
@@ -505,7 +524,7 @@ def cmd_register(a: argparse.Namespace) -> None:
         "enrolledAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
     }
     write_private(path, json.dumps(ident, indent=2) + "\n")
-    log.info("enrolled as %s (identity saved to %s)", consumer_id, path)
+    say("enrolled as %s (identity saved to %s)", consumer_id, path)
 
 
 # ---- token requests ------------------------------------------------------------------
@@ -520,9 +539,10 @@ def request_token(
     perms = perms or dict(KINDS[kind].default_perms)
     key = _cache_key(ident, kind, host, owner, repo, perms)
     if not ident.from_env and (hit := cache_get(key)):
-        log.debug("token cache hit for %s/%s", owner, repo)
+        log.info("token cache hit for %s/%s (expires %s)", owner, repo, hit["expiresAt"])
         return hit["token"], hit["expiresAt"]
 
+    log.info("requesting %s %s/%s %s via %s as %s", kind, owner, repo, perms, ident.relay, ident.consumer_id)
     request_id = str(uuid.uuid4())
     scope = {"provider": kind, "owner": owner, "repo": repo, "permissions": perms}
     body: dict[str, Any] = {"consumerId": ident.consumer_id, "requestId": request_id, "issuedAt": int(time.time()), "scope": scope}
@@ -534,7 +554,7 @@ def request_token(
         relay_call(f"{ident.relay}/request", {"payload": payload, "mac": mac})
     except RelayError as e:
         die(f"failed to submit request: {e}")
-    log.info("request %s submitted; awaiting approval…", request_id)
+    say("request %s submitted; awaiting approval…", request_id)
 
     q = urllib.parse.urlencode({"consumerId": ident.consumer_id, "requestId": request_id})
     waited = 0.0
@@ -557,6 +577,7 @@ def request_token(
         waited += POLL_INTERVAL
         if waited >= POLL_TIMEOUT:
             die("timed out waiting for approval")
+        log.debug("request %s still %s (%ss)", request_id, status, waited)
         time.sleep(POLL_INTERVAL)
 
 
@@ -589,7 +610,7 @@ def parse_perms(items: list[str]) -> dict[str, str]:
 def cmd_token(a: argparse.Namespace) -> None:
     token, expires_at = request_token(a.owner, a.repo, a.reason or "", parse_perms(a.perm) or None)
     print(token)  # stdout: just the token, for piping into git/gh
-    log.info("token expires at %s", expires_at)
+    say("token expires at %s", expires_at)
 
 
 # ---- git credential helper -----------------------------------------------------------
@@ -682,11 +703,13 @@ def cmd_gh(args: list[str]) -> NoReturn:
         host, owner, repo = target
         if kind := HOST_KINDS.get(host):
             perms = parse_perms([p for p in os.environ.get("PARANOIAC_GH_PERMS", "").split(",") if p]) or None
+            log.info("repo %s/%s on %s: getting a token for the real gh", owner, repo, host)
             env["GH_TOKEN"], _ = request_token(owner, repo, f"gh for {owner}/{repo}", perms, kind=kind, host=host)
         else:
             log.debug("no token provider for host %s; running gh as is", host)
     else:
         log.debug("no repo or GH_TOKEN already set; running gh as is")
+    log.info("exec %s", real)
     os.execve(real, [real, *args], env)
 
 
@@ -721,7 +744,7 @@ def cmd_install(a: argparse.Namespace) -> None:
     data = src.read_bytes()
     if target.is_symlink():
         if os.path.realpath(target) == str(src):
-            log.info("%s already points at this file; nothing to do", target)
+            say("%s already points at this file; nothing to do", target)
             return
         if not target.exists() or os.path.basename(os.path.realpath(target)).startswith(NAME):
             target.unlink()  # dangling, or a link to some paranoiac: ours to replace
@@ -731,7 +754,7 @@ def cmd_install(a: argparse.Namespace) -> None:
             target.unlink()
     if target.exists():
         if target.read_bytes() == data:
-            log.info("%s is already installed (identical); nothing to do", target)
+            say("%s is already installed (identical); nothing to do", target)
             return
         meta = read_meta(target)
         if meta is None and not a.overwrite:
@@ -739,15 +762,15 @@ def cmd_install(a: argparse.Namespace) -> None:
         old = f"{NAME}.{(meta or {}).get('version', 'unknown')}+{_stamp()}"
         target.chmod(target.stat().st_mode & ~(stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
         os.replace(target, dest / old)
-        log.info("moved the old file to %s (no longer executable)", dest / old)
+        say("moved the old file to %s (no longer executable)", dest / old)
     tmp = dest / f".{NAME}.new"
     tmp.write_bytes(data)
     tmp.chmod(0o755)
     os.replace(tmp, target)
-    log.info("installed %s %s", target, VERSION)
+    say("installed %s %s", target, VERSION)
     olds = sorted(p for p in dest.glob(f"{NAME}.*+*") if p.is_file())
     if olds:
-        log.info("old versions are kept; remove them yourself when you're sure:")
+        say("old versions are kept; remove them yourself when you're sure:")
         for p in olds:
             print(f"  rm {p}")
     if not _on_path(dest):
@@ -779,7 +802,7 @@ def cmd_alias(a: argparse.Namespace) -> None:
         if st == "installed" or p.is_symlink():
             p.unlink()  # a (possibly dangling) paranoiac symlink
         p.symlink_to(NAME)
-        log.info("linked %s -> %s", p, NAME)
+        say("linked %s -> %s", p, NAME)
     print(f"aliases in {d}:")
     for n, kindname in ALIASES.items():
         print(f"  {n:<20} {kindname:<14} {_alias_state(d, n)}")
@@ -922,9 +945,12 @@ def cmd_status(a: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog=NAME, description="get short-lived, scoped tokens from a key-provider")
     ap.add_argument("--version", action="version", version=f"{NAME} {VERSION}")
+    ap.add_argument("-v", "--verbose", action="count", default=0, help="log more: -v info, -vv debug (default: warnings only)")
+    common = argparse.ArgumentParser(add_help=False)  # also accept -v after the command
+    common.add_argument("-v", "--verbose", action="count", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    r = sub.add_parser("register", aliases=["enroll"], help="enroll this machine with a provider (once)")
+    r = sub.add_parser("register", parents=[common], aliases=["enroll"], help="enroll this machine with a provider (once)")
     r.add_argument("--relay", required=True)
     r.add_argument("--provider", help="provider id (omit to list the providers that are public on the relay)")
     r.add_argument("--label")
@@ -932,29 +958,29 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--force", action="store_true")
     r.set_defaults(fn=cmd_register)
 
-    t = sub.add_parser("token", aliases=["request-github-token"], help="print a token for a repo")
+    t = sub.add_parser("token", parents=[common], aliases=["request-github-token"], help="print a token for a repo")
     t.add_argument("--owner", required=True)
     t.add_argument("--repo", required=True)
     t.add_argument("--perm", action="append", default=[], metavar="NAME=LEVEL")
     t.add_argument("--reason")
     t.set_defaults(fn=cmd_token)
 
-    g = sub.add_parser("git-cred", aliases=["git-credential"], help="git credential helper")
+    g = sub.add_parser("git-cred", parents=[common], aliases=["git-credential"], help="git credential helper")
     g.add_argument("action", nargs="?", default="get")
     g.set_defaults(fn=cmd_git_cred)
 
-    i = sub.add_parser("install", help="copy this file into place")
+    i = sub.add_parser("install", parents=[common], help="copy this file into place")
     i.add_argument("--dest")
     i.add_argument("--overwrite", action="store_true")
     i.set_defaults(fn=cmd_install)
 
-    al = sub.add_parser("alias", help="list or install the alias bins")
+    al = sub.add_parser("alias", parents=[common], help="list or install the alias bins")
     al.add_argument("--dest")
     al.add_argument("--install", metavar="NAME")
     al.add_argument("--install-all", action="store_true")
     al.set_defaults(fn=cmd_alias)
 
-    s = sub.add_parser("status", aliases=["doctor"], help="show the config in effect and warn about problems")
+    s = sub.add_parser("status", parents=[common], aliases=["doctor"], help="show the config in effect and warn about problems")
     s.set_defaults(fn=cmd_status)
     return ap
 
@@ -973,6 +999,7 @@ def main(argv: list[str] | None = None) -> int:
         if argv[:1] == ["gh"]:
             cmd_gh(argv[1:])
         a = build_parser().parse_args(argv)
+        set_verbosity(a.verbose)
         a.fn(a)
     except Die as e:
         log.error("%s", e)

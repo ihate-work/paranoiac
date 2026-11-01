@@ -346,6 +346,47 @@ class Cli(Tmp):
         self.assertIn(P.VERSION, self.run_bin("--version").stdout)
         self.assertEqual(self.run_bin("token", "--help").returncode, 0)
 
+    def test_verbosity_flag_controls_the_log_level(self):
+        argv = ["register", "--relay", "http://127.0.0.1:9", "--provider", "A" * 22]
+        def run(*flags, env=None):
+            r = self.run_bin(*flags, *argv, env={"PARANOIAC_LOG": "", **(env or {})})
+            self.assertEqual(r.returncode, 1)
+            return r.stderr
+        quiet = run()
+        self.assertIn("error: could not fetch provider", quiet)
+        self.assertNotIn("info:", quiet)
+        self.assertNotIn("debug:", quiet)
+        info = run("-v")
+        self.assertIn("info: registering with provider", info)
+        self.assertNotIn("debug:", info)
+        debug = run("-vv")
+        self.assertIn("debug: GET http://127.0.0.1:9/provider/", debug)
+        self.assertIn("info: registering", debug)
+        self.assertIn("debug:", run("-v", env={"PARANOIAC_LOG": "debug"}))  # a flag never quietens the env
+        # also accepted after the command
+        r = self.run_bin("register", "-v", *argv[1:], env={"PARANOIAC_LOG": ""})
+        self.assertIn("info: registering", r.stderr)
+
+    def test_set_verbosity_levels(self):
+        import logging
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PARANOIAC_LOG", None)
+            for v, lvl in ((0, logging.WARNING), (1, logging.INFO), (2, logging.DEBUG), (5, logging.DEBUG)):
+                P.set_verbosity(v)
+                self.assertEqual(P.log.level, lvl, v)
+            os.environ["PARANOIAC_LOG"] = "debug"
+            P.set_verbosity(0)
+            self.assertEqual(P.log.level, logging.DEBUG)
+        P.set_verbosity(0)
+
+    def test_progress_lines_ignore_the_log_level(self):
+        """The fingerprint / 'awaiting approval' lines are output, not log records: always shown."""
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            P.say("fingerprint  %s", "aaaa-bbbb")
+        self.assertEqual(buf.getvalue(), "paranoiac: fingerprint  aaaa-bbbb\n")
+
     def test_probe_mode_is_not_a_gh(self):
         self.assertEqual(self.run_bin("--version", env={P.PROBE_ENV: "1"}).returncode, 97)
 
