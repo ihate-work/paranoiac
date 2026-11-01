@@ -15,6 +15,20 @@ export interface GithubAppOptions {
   now?: () => number;
 }
 
+/**
+ * A push (`contents: write`) also gets `workflows: write` when the installation holds it:
+ * GitHub rejects any push touching `.github/workflows/*` otherwise, and git can't ask for it.
+ * Never overrides what was requested; the installation's own grant is the ceiling.
+ */
+export function withWorkflowsOnPush(
+  requested: Record<string, string>,
+  installed: Record<string, string> | undefined,
+): Record<string, string> {
+  return requested.contents === "write" && installed?.workflows === "write"
+    ? { workflows: "write", ...requested }
+    : requested;
+}
+
 export interface MintParams {
   pem: string;
   appId: string;
@@ -50,12 +64,13 @@ export async function mintInstallationToken(p: MintParams): Promise<MintedKey> {
     { headers },
   );
   if (!instRes.ok) throw new Error(`installation lookup failed (${instRes.status})`);
-  const installationId = ((await instRes.json()) as { id: number }).id;
+  const inst = (await instRes.json()) as { id: number; permissions?: Record<string, string> };
+  const installationId = inst.id;
 
   const body: { repositories: string[]; permissions?: Record<string, string> } = {
     repositories: [p.repo],
   };
-  if (p.permissions) body.permissions = p.permissions;
+  if (p.permissions) body.permissions = withWorkflowsOnPush(p.permissions, inst.permissions);
 
   const tokRes = await f(`${api}/app/installations/${installationId}/access_tokens`, {
     method: "POST",
@@ -89,7 +104,10 @@ export function createGithubAppProvider(o: GithubAppOptions): KeyProvider {
       if (scope.provider !== "github-app") return `unsupported scope ${scope.provider}`;
       const perms = scope.permissions ?? DEFAULT_GITHUB_PERMISSIONS;
       const list = Object.entries(perms).map(([k, v]) => `${k}=${v}`).join(",");
-      return `github-app ${scope.owner}/${scope.repo} ${list}`;
+      const push = perms.contents === "write" && perms.workflows === undefined
+        ? " (+workflows=write if the app holds it)"
+        : "";
+      return `github-app ${scope.owner}/${scope.repo} ${list}${push}`;
     },
     async mint(scope: Scope) {
       if (scope.provider !== "github-app") {
