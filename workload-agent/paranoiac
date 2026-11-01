@@ -1013,8 +1013,13 @@ def main(argv: list[str] | None = None) -> int:
             cmd_gh(argv)
         if prog == "paranoiac-git-cred":
             argv = ["git-cred", *argv]
-        if argv[:1] == ["gh"]:
-            cmd_gh(argv[1:])
+        # `paranoiac [-vv] gh ...`: the same chain loader as the alias, with leading verbosity flags honoured
+        i = 0
+        while i < len(argv) and re.fullmatch(r"-v+|--verbose", argv[i]):
+            i += 1
+        if argv[i : i + 1] == ["gh"]:
+            set_verbosity(sum(len(f) - 1 if f != "--verbose" else 1 for f in argv[:i]))
+            cmd_gh(argv[i + 1 :])
         a = build_parser().parse_args(argv)
         set_verbosity(a.verbose)
         a.fn(a)
