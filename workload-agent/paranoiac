@@ -21,6 +21,8 @@ Enrollment agrees a secret (PSK) with the provider via X25519; it never crosses 
 relay. State lives in $PARANOIAC_HOME (default ~/.config/paranoiac): identity.json and
 tokens.json, both 0600. PARANOIAC_CONSUMER_ID / PARANOIAC_PSK / PARANOIAC_WORKER_URL
 override the identity file (used by tests; the token cache is then off).
+`register` also reads PARANOIAC_RELAY and PARANOIAC_PROVIDER when --relay / --provider are
+not given (a flag wins).
 
 Crypto contract (must match shared/src/index.ts CRYPTO and key-provider/src/enroll.ts):
   enroll:   PSK = HKDF-SHA256(X25519(c_priv, P_pub), info = "paranoiac/v1/enroll-psk\\n<enrollId>\\n<C_pub>\\n<P_pub>")
@@ -450,9 +452,11 @@ def choose_provider(relay: str) -> str:
 
 
 def cmd_register(a: argparse.Namespace) -> None:
-    relay = a.relay.rstrip("/")
-    if not a.provider:
-        a.provider = choose_provider(relay)
+    # A flag wins over the environment.
+    relay = (a.relay or os.environ.get("PARANOIAC_RELAY") or "").rstrip("/")
+    if not relay:
+        die("no relay: pass --relay URL or set PARANOIAC_RELAY")
+    a.provider = a.provider or os.environ.get("PARANOIAC_PROVIDER") or choose_provider(relay)
     label = a.label or f"{os.environ.get('USER') or 'user'}@{os.uname().nodename}"
     path = state_dir() / "identity.json"
     if path.exists() and not a.force:
@@ -736,8 +740,21 @@ def _on_path(d: Path) -> bool:
     return any(p and os.path.realpath(p) == real for p in os.environ.get("PATH", "").split(os.pathsep))
 
 
+def _self_on_path(src: Path) -> Path | None:
+    """The PATH entry that already provides this very file (its own dir, or a link to it)."""
+    for p in filter(None, os.environ.get("PATH", "").split(os.pathsep)):
+        d = Path(p)
+        if os.path.realpath(d) == str(src.parent) or os.path.realpath(d / NAME) == str(src):
+            return d
+    return None
+
+
 def cmd_install(a: argparse.Namespace) -> None:
     src = Path(os.path.realpath(__file__))
+    # Already reachable through $PATH: that is "installed". An explicit --dest still installs.
+    if not a.dest and (found := _self_on_path(src)):
+        say("%s is already on your PATH (in %s); nothing to do", src, found)
+        return
     dest = Path(a.dest).expanduser() if a.dest else Path.home() / ".local" / "bin"
     dest.mkdir(parents=True, exist_ok=True)
     target = dest / NAME
@@ -951,8 +968,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     r = sub.add_parser("register", parents=[common], aliases=["enroll"], help="enroll this machine with a provider (once)")
-    r.add_argument("--relay", required=True)
-    r.add_argument("--provider", help="provider id (omit to list the providers that are public on the relay)")
+    r.add_argument("--relay", help="relay URL (default: $PARANOIAC_RELAY)")
+    r.add_argument("--provider", help="provider id (default: $PARANOIAC_PROVIDER; if neither, list the providers that are public on the relay)")
     r.add_argument("--label")
     r.add_argument("--timeout", type=int, default=600)
     r.add_argument("--force", action="store_true")

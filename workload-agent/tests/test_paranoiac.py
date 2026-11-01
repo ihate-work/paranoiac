@@ -367,6 +367,47 @@ class Cli(Tmp):
         r = self.run_bin("register", "-v", *argv[1:], env={"PARANOIAC_LOG": ""})
         self.assertIn("info: registering", r.stderr)
 
+    def test_install_is_a_noop_when_this_file_is_already_on_path(self):
+        import shutil
+        home = self.tmp / "home"
+        home.mkdir()
+        onpath, linkdir, elsewhere = self.tmp / "onpath", self.tmp / "links", self.tmp / "elsewhere"
+        for d in (onpath, linkdir, elsewhere):
+            d.mkdir()
+        shutil.copy(BIN, onpath / "paranoiac")
+        shutil.copy(BIN, elsewhere / "paranoiac")
+        (linkdir / "paranoiac").symlink_to(elsewhere / "paranoiac")
+
+        def install(script, path_dir, *extra):
+            env = {**os.environ, "HOME": str(home), "PATH": f"{path_dir}{os.pathsep}/usr/bin:/bin"}
+            return subprocess.run([sys.executable, "-I", str(script), "install", *extra],
+                                  capture_output=True, text=True, env=env)
+
+        for script, d in ((onpath / "paranoiac", onpath), (elsewhere / "paranoiac", linkdir)):  # its own dir; a link to it
+            r = install(script, d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("already on your PATH", r.stdout + r.stderr)
+            self.assertFalse((home / ".local").exists())
+        # not on PATH: installs into the default dir
+        r = install(elsewhere / "paranoiac", onpath)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((home / ".local" / "bin" / "paranoiac").exists())
+        # an explicit --dest always installs
+        r = install(onpath / "paranoiac", onpath, "--dest", str(self.tmp / "other"))
+        self.assertTrue((self.tmp / "other" / "paranoiac").exists())
+
+    def test_register_takes_relay_and_provider_from_env_but_flags_win(self):
+        base = {"PARANOIAC_HOME": str(self.tmp), "PARANOIAC_LOG": "debug"}
+        env = {**base, "PARANOIAC_RELAY": "http://127.0.0.1:9", "PARANOIAC_PROVIDER": "E" * 22}
+        r = self.run_bin("register", env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("GET http://127.0.0.1:9/provider/" + "E" * 22, r.stderr)
+        r = self.run_bin("register", "--relay", "http://127.0.0.1:8", "--provider", "F" * 22, env=env)
+        self.assertIn("GET http://127.0.0.1:8/provider/" + "F" * 22, r.stderr)
+        self.assertNotIn("127.0.0.1:9", r.stderr)
+        r = self.run_bin("register", env={**base, "PARANOIAC_RELAY": "", "PARANOIAC_PROVIDER": "E" * 22})
+        self.assertIn("no relay", r.stderr)
+
     def test_set_verbosity_levels(self):
         import logging
         with mock.patch.dict(os.environ, {}, clear=False):
