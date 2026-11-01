@@ -110,12 +110,17 @@ app.post("/provider/register", guard("/provider/register"), async (c) => {
   if (existing) return c.json({ error: "Provider already registered" }, 409);
 
   const pullToken = randomToken();
-  await db.insert(providers).values({
-    providerId,
-    publicKey,
-    pushSubscription: pushSubscription ? JSON.stringify(pushSubscription) : null,
-    pullTokenHash: await sha256hex(pullToken),
-  });
+  try {
+    await db.insert(providers).values({
+      providerId,
+      publicKey,
+      pushSubscription: pushSubscription ? JSON.stringify(pushSubscription) : null,
+      pullTokenHash: await sha256hex(pullToken),
+    });
+  } catch {
+    // A concurrent register won the primary key between the check above and here.
+    return c.json({ error: "Provider already registered" }, 409);
+  }
   // Returned once; the provider stores it. W keeps only the hash.
   return c.json({ providerId, pullToken });
 });

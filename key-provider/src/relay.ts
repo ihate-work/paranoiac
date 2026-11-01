@@ -49,6 +49,10 @@ export class ProviderRelay {
     this.pullToken = token;
   }
 
+  get currentPullToken(): string {
+    return this.pullToken;
+  }
+
   private get<T>(path: string, signal?: AbortSignal): Promise<T> {
     return json(this.fetch, `${this.base}${path}`, path.split("?")[0]!, {
       headers: { authorization: `Bearer ${this.pullToken}` },

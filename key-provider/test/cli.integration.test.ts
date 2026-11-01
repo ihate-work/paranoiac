@@ -85,8 +85,10 @@ function runCli(
   env: Record<string, string>,
   input?: string,
 ): { done: Promise<Run>; stderr: () => string } {
+  // The developer's own PARANOIAC_RELAY/PROVIDER (register reads them) must not leak into the test relay.
+  const { PARANOIAC_RELAY: _r, PARANOIAC_PROVIDER: _p, ...inherited } = process.env;
   const child = spawn("python3", ["-I", CLI, ...args], {
-    env: { ...process.env, PARANOIAC_POLL_INTERVAL: "1", PARANOIAC_NO_CACHE: "1", ...env },
+    env: { ...inherited, PARANOIAC_POLL_INTERVAL: "1", PARANOIAC_NO_CACHE: "1", ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let stdout = "", stderr = "";

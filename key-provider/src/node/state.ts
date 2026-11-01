@@ -7,6 +7,7 @@ import {
   generateProviderIdentity,
   type ProviderRelay,
   registerProvider,
+  RelayError,
 } from "../index";
 
 const consumerSchema = z.object({
@@ -95,22 +96,40 @@ export async function ensureRegistered(
 /**
  * The relay no longer knows this provider (its database was reset): register the
  * same identity again (the provider id is derived from the key, so it is stable)
- * and keep the fresh pull-token. A 409 means the relay still has the provider
- * but under a token we don't hold, which only the relay's operator can clear.
+ * and keep the fresh pull-token. If another daemon on the same state file already
+ * re-registered, its token is on disk: adopt it instead (a 409 means the relay holds
+ * the provider under a token we lack). Only a 409 with nothing newer on disk is
+ * unrecoverable here; only the relay's operator can clear that.
  */
 export async function reregister(
   store: StateStore,
   relay: ProviderRelay,
   fetch?: FetchLike,
 ): Promise<State> {
+  const adopt = (): State | undefined => {
+    const disk = store.load();
+    if (!disk || disk.pullToken === relay.currentPullToken) return undefined;
+    relay.setPullToken(disk.pullToken);
+    return disk;
+  };
+  const adopted = adopt();
+  if (adopted) return adopted;
   const state = store.load();
   if (!state) throw new Error("no state to re-register");
-  const { providerId, pullToken } = await registerProvider(state.relay, state.publicKey, fetch);
-  if (providerId !== state.providerId) throw new Error("relay derived a different provider id");
-  const next = { ...state, pullToken };
-  store.save(next);
-  relay.setPullToken(pullToken);
-  return next;
+  try {
+    const { providerId, pullToken } = await registerProvider(state.relay, state.publicKey, fetch);
+    if (providerId !== state.providerId) throw new Error("relay derived a different provider id");
+    const next = { ...state, pullToken };
+    store.save(next);
+    relay.setPullToken(pullToken);
+    return next;
+  } catch (err) {
+    if (err instanceof RelayError && err.status === 409) {
+      const won = adopt(); // the other daemon saved its token while we were registering
+      if (won) return won;
+    }
+    throw err;
+  }
 }
 
 export type { ConsumerRecord };

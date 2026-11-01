@@ -178,6 +178,30 @@ test(
   90_000,
 );
 
+test(
+  "two daemons on one state file after a relay reset: the loser adopts the winner's token instead of 409-ing forever",
+  async () => {
+    const port = await freePort();
+    const relayUrl = `http://127.0.0.1:${port}`;
+    const server1 = await serveRelay(await newDb(), port);
+    const store = new StateStore(join(mkdtempSync(join(tmpdir(), "kp-res-")), "state.json"));
+    const { state } = await ensureRegistered(store, relayUrl);
+    const a = new ProviderRelay(relayUrl, state.pullToken);
+    const b = new ProviderRelay(relayUrl, state.pullToken);
+    await server1.stop();
+
+    const server2 = await serveRelay(await newDb(), port); // wiped relay: both hold the old token
+    closers.push(server2.stop);
+    await Promise.all([reregister(store, a), reregister(store, b)]);
+
+    const disk = store.load()!;
+    expect(disk.pullToken).not.toBe(state.pullToken);
+    expect(a.currentPullToken).toBe(disk.pullToken);
+    expect(b.currentPullToken).toBe(disk.pullToken);
+  },
+  60_000,
+);
+
 test("a relay that is down when the daemon starts never exits it: first registration retries (see cli.ts)", async () => {
   // The retry lives in cli.ts's main(); here we assert its building block fails the way main() expects.
   const port = await freePort();
