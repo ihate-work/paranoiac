@@ -101,7 +101,7 @@ test("REPL: commands run in order, output is printed, quit ends it", async () =>
   await done;
   const t = text();
   expect(t).toContain("approve <n>");
-  expect(t).toContain("cmiw enroll --relay http://r.test --provider " + "P".repeat(22));
+  expect(t).toContain("paranoiac register --relay http://r.test --provider " + "P".repeat(22));
   expect(t).toContain("c_abcdefgh1234  \"devbox\"");
   expect(t).toContain("AUTO MODE");
   expect(t).toContain("mode: auto");

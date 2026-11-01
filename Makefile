@@ -1,4 +1,4 @@
-.PHONY: install upgrade dev api api-reset test test-cli provider e2e e2e-headless mcp
+.PHONY: install upgrade dev api api-reset test test-agent test-cli provider e2e e2e-headless mcp
 
 install:
 	pnpm install
@@ -20,12 +20,16 @@ api:
 api-reset:
 	rm -rf api/.wrangler/state/v3/d1
 
-test: test-cli
+test: test-agent test-cli
 	pnpm -r test
 
+# workload-agent unit tests: python stdlib unittest, nothing to install
+test-agent:
+	python3 -m unittest discover -s workload-agent/tests
+
 # Full stack, no browser, no real GitHub: real relay (local D1) + headless key-provider
-# daemon + the real bash consumer (enroll, request-github-token, git-credential, also
-# via real `git credential fill`) against a fake GitHub that verifies the app-JWT and
+# daemon + the real `paranoiac` client (register, token, git-cred, gh loader, token cache,
+# also via real `git credential fill`) against a fake GitHub that verifies the app-JWT and
 # can fail on demand. Also: grants, token revocation, relay outage/reset recovery.
 # Cross-language crypto interop lives here.
 test-cli:

@@ -9,3 +9,4 @@ dist/
 # headless key-provider: local config + state (holds PSKs / pull-token)
 key-provider.yaml
 *.state.json
+__pycache__/

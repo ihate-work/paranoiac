@@ -1,8 +1,8 @@
 # Tailnet deployment guide
 
 Run the paranoiac relay and device UI on one host in your tailnet. Approve token
-requests from your own devices. Dev containers run the `cmiw` client
-(`key-consumer/cmiw`) to enroll once and then request scoped GitHub tokens.
+requests from your own devices. Dev containers run the `paranoiac` agent
+(`workload-agent/paranoiac`) to enroll once and then request scoped GitHub tokens.
 
 Nothing here is deployed to Cloudflare. The relay runs locally under
 `wrangler dev`, and the UI runs under the Vite dev server.
@@ -19,7 +19,7 @@ flowchart LR
     serve --> vite
   end
   device["Your device (browser, passkey)"]
-  wi["Dev container (cmiw)"]
+  wi["Dev container (paranoiac)"]
   gh["api.github.com"]
   device -- "https://HOST.TAILNET.ts.net" --> serve
   wi -- "https://HOST.TAILNET.ts.net" --> serve
@@ -129,7 +129,7 @@ Consumers enroll themselves; you approve on the device.
 
 1. Open the **Consumers** tab: it shows the exact command, including this
    provider's id:
-   `cmiw enroll --relay https://HOST.TAILNET.ts.net --provider PROVIDER_ID --label NAME`
+   `paranoiac register --relay https://HOST.TAILNET.ts.net --provider PROVIDER_ID --label NAME`
 2. Run it on the consumer. It prints a **fingerprint** and waits.
 3. **Inbox** tab → the enrollment shows a fingerprint. Approve **only if it is the
    same one** the consumer printed.
@@ -142,15 +142,13 @@ a credential. To retire a consumer, **Revoke** it in the Consumers tab.
 
 Requirements inside the container:
 
-| Tool          | Why                  | Notes                                                     |
-| ------------- | -------------------- | --------------------------------------------------------- |
-| bash          | runs `cmiw`          |                                                           |
-| openssl ≥ 3.0 | `openssl kdf` (HKDF) | Ubuntu 20.04 and Debian bullseye ship 1.1.1 and will fail |
-| curl          | relay HTTP           |                                                           |
-| jq            | JSON                 | often missing from slim images                            |
-| xxd           | hex encoding         | `vim-common` on Debian; package name varies by distro     |
+| Tool          | Why                       | Notes                                              |
+| ------------- | ------------------------- | -------------------------------------------------- |
+| python ≥ 3.11 | runs `paranoiac`          | stdlib only, nothing to `pip install`              |
+| openssl ≥ 1.1.1 | X25519 key agreement    | only used during `register`; secrets go over pipes |
+| git           | credential helper, `gh`   | optional                                           |
 
-Check with `command -v openssl curl jq xxd`.
+Check with `python3 --version && openssl version`; `paranoiac status` checks that X25519 works.
 
 Network: the container must reach `https://HOST.TAILNET.ts.net`. A plain
 Docker container doesn't see the host's tailnet. Options:
@@ -163,16 +161,21 @@ Docker container doesn't see the host's tailnet. Options:
 I have not tested these container options. Verify with
 `curl -s https://HOST.TAILNET.ts.net/push/key` from inside the container.
 
-Install `cmiw` (it is a single script; copy `key-consumer/cmiw`), enroll, and wire up git:
+Install `paranoiac` (a single file: copy `workload-agent/paranoiac` into the container), register, and wire up git:
 
 ```sh
-install -m 0755 key-consumer/cmiw /usr/local/bin/cmiw
-cmiw enroll --relay https://HOST.TAILNET.ts.net --provider PROVIDER_ID --label devcontainer-api
-
+python3 paranoiac install              # -> ~/.local/bin/paranoiac (put that dir on PATH)
+paranoiac register --relay https://HOST.TAILNET.ts.net --provider PROVIDER_ID --label devcontainer-api
+paranoiac alias --install-all          # gh + paranoiac-git-cred symlinks (it prints, never runs, the git config)
 git config --global credential.https://github.com.useHttpPath true
 git config --global credential.https://github.com.helper 'cache --timeout=3000'
-git config --global --add credential.https://github.com.helper '!cmiw git-credential'
+git config --global --add credential.https://github.com.helper '!paranoiac git-cred'
+paranoiac status                       # shows what is in effect and warns about problems
 ```
+
+With the `gh` alias ahead of the real gh on PATH, `gh` scopes a token to the repo from `-R`, `GH_REPO`
+or the clone's `origin` remote, and execs the real gh with `GH_TOKEN`. Tokens are cached (0600) until 5 min
+before they expire.
 
 The helper always asks for `contents=write`, since git passes it no flags.
 `credential.useHttpPath` is required so the helper gets the `owner/repo` path
@@ -183,10 +186,10 @@ and scopes the token to one repo.
 From the container:
 
 ```sh
-cmiw request-github-token --owner OWNER --repo REPO --perm contents=read --reason "smoke test"
+paranoiac token --owner OWNER --repo REPO --perm contents=read --reason "smoke test"
 ```
 
-The command prints `cmiw: request … submitted; awaiting approval…` and polls
+The command prints `paranoiac: request … submitted; awaiting approval…` and polls
 every 2 s for up to 300 s.
 
 On the device: **Inbox** → **Approve** (a passkey prompt follows). The
@@ -218,11 +221,11 @@ only when VAPID and the device subscription are both set up.
 | Passkey prompt never appears; `navigator.credentials` undefined | Not a secure context                                    | Open the `https://…ts.net` URL                      |
 | Passkey not found after URL change                              | Passkeys are bound to the hostname                      | Enroll again from the `.pem` on the new URL         |
 | `installation lookup failed (404)`                              | App not installed on that repo                          | Install the app on the repo                         |
-| `openssl: kdf` error / `cmiw` fails early                       | OpenSSL < 3.0                                           | Use an image with OpenSSL ≥ 3                       |
-| `missing dependency: xxd` / `jq`                                | Tool not installed                                      | Install it in the image                             |
+| `openssl … failed` during `register`                            | openssl missing or without X25519                       | `paranoiac status`; install openssl                 |
+| `identity … is from the old cmiw client`                        | Identity from the retired bash client                   | `paranoiac register --force` again                  |
 | `timed out waiting for approval`                                | Device offline, UI not open, or no push                 | Open the UI, unlock, check VAPID                    |
 | `unknown consumer` in the device UI, request hidden             | Consumer was revoked, or enrolled with another provider | Enroll again                                        |
-| `response tag mismatch — refusing to decrypt`                   | `identity.json` PSK doesn't match the provider's        | `cmiw enroll --force` again                         |
+| `response tag mismatch — refusing to decrypt`                   | `identity.json` PSK doesn't match the provider's        | `paranoiac register --force` again                         |
 | `Stale request` (400)                                           | Container clock skew                                    | Sync the container clock                            |
 | `500` from the UI origin on `/request` etc.                     | Relay not running                                       | Start `pnpm dev:api`                                |
 

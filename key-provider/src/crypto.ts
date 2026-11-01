@@ -1,7 +1,7 @@
 /**
  * Provider-side crypto. All WebCrypto (works in browsers and Node >= 20); no key
  * material is logged. Mirrors the contract the bash consumer implements (see
- * shared/src/index.ts CRYPTO and key-consumer/cmiw) so the two interoperate.
+ * shared/src/index.ts CRYPTO and workload-agent/paranoiac) so the two interoperate.
  *
  *  - per-consumer keys: HKDF subkeys of the PSK (k_auth / k_enc / k_mac).
  *  - verify a consumer's request MAC; seal the granted token (CBC + HMAC) to it.

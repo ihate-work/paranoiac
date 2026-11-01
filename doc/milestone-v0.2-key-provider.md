@@ -186,7 +186,9 @@ Long-poll is a ≤25 s server-side loop over D1 at 1 s granularity; clients fall
 back to short polls. _Rejected:_ per-consumer polling (N requests per interval,
 latency = interval); SSE (awkward on Workers/D1).
 
-### 7. Consumer (`key-consumer/cmiw`, to become `cmiw`)
+### 7. Consumer (was `key-consumer/cmiw`; now `workload-agent/paranoiac`, see its PLAN.md)
+
+> The bash `cmiw` below was replaced by the python single-file `paranoiac` (same wire protocol, fresh identity file v2).
 
 - `enroll --relay URL --provider ID [--label NAME]` — per §5; writes
   `~/.config/paranoiac/identity.json` (0600; `PARANOIAC_HOME` overrides).

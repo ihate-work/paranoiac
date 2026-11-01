@@ -107,7 +107,7 @@ export async function main(
   io.stdout.write(
     `key-provider ${created ? "registered" : "resumed"}: provider id ${state.providerId}\n`
       + `relay ${config.relay} | state ${store.path} | ${state.consumers.length} consumer(s)\n`
-      + `enroll a consumer:  cmiw enroll --relay ${config.relay} --provider ${state.providerId} --label NAME\n`,
+      + `enroll a consumer:  paranoiac register --relay ${config.relay} --provider ${state.providerId} --label NAME\n`,
   );
   if (mode === "auto") {
     io.stdout.write(

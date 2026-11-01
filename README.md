@@ -31,8 +31,8 @@ More providers (other Git hosts, cloud IAM, registry credentials, …) can be ad
 A Node daemon can stand in for the browser device so the other half can be
 tested without a browser tab — **at the cost of the human-in-the-loop guarantee**
 (plaintext PEM on disk; `auto` mode mints with no human). Consumers enroll with
-`cmiw enroll` (X25519 key agreement + a fingerprint you compare), and
-`cmiw git-credential` plugs into git. See
+`paranoiac register` (X25519 key agreement + a fingerprint you compare), and
+`paranoiac git-cred` plugs into git (and `gh` is chain-loaded). See
 [doc/milestone-v0.2-key-provider.md](./doc/milestone-v0.2-key-provider.md).
 
 ## Where the secret lives
@@ -61,7 +61,7 @@ Three actors:
   the app-JWT, the shared secret, or the plaintext token — only ciphertext and
   routing/audit metadata.
 
-1. A WI runs `cmiw request-github-token --owner O --repo R`; the script
+1. A WI runs `paranoiac token --owner O --repo R` (or just `git`/`gh`); the agent
    HMAC-signs the request and sends it to W, which queues it and WebPush-nudges
    the device.
 2. The human reviews the request and taps their passkey. That decrypts the
@@ -109,7 +109,7 @@ A pnpm workspace:
 - `shared/` — zod schemas + the H⇄WI crypto contract, shared by api and webui.
 - `api/` — the **blind relay** + audit log. [hono](https://hono.dev) on Cloudflare Workers (wrangler), [Drizzle ORM](https://orm.drizzle.team) over Cloudflare D1, zod for validation. Holds no GitHub secret.
 - `webui/` — the device (H): enrollment, approvals, workload management, and audit. [Vite](https://vite.dev) + preact + PrimeReact, as an installable PWA.
-- `key-consumer/cmiw` — the bash workload-identity client (command name `cmiw`); depends only on bash, openssl, curl, jq.
+- `workload-agent/paranoiac` — the workload-identity client: a single python (>= 3.11, stdlib only) file plus `openssl`; copy it into place with `paranoiac install`.
 
 See [AGENTS.md](./AGENTS.md) for local development.
 

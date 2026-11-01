@@ -14,7 +14,7 @@ export function Consumers(
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const enrollCmd =
-    `cmiw enroll --relay ${location.origin} --provider ${session.vault.identity.providerId} --label NAME`;
+    `paranoiac register --relay ${location.origin} --provider ${session.vault.identity.providerId} --label NAME`;
 
   async function revoke(c: ConsumerRecord) {
     setBusy(true);

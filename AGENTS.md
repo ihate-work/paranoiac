@@ -1,7 +1,7 @@
 # Development
 
 `paranoiac` is a pnpm workspace: `shared/`, `api/`, `key-provider/`, `webui/`,
-plus the `key-consumer/cmiw` bash key-consumer client.
+plus `workload-agent/`, the Python key-consumer client.
 
 ## Prerequisites
 
@@ -20,7 +20,7 @@ pnpm install
 - `api/` — hono **blind relay** + audit. Drizzle ORM over Cloudflare D1, zod for validation. Runs on Cloudflare Workers via wrangler. Holds no GitHub secret.
 - `key-provider/` — `@paranoiac/key-provider`. The core (crypto, X25519 enrollment, `KeyProvider` interface + `github-app`, relay client, approve/deny flow, policy) is browser-safe; `src/node/` is the **headless daemon** (state file, reloadable YAML config/policy, readline REPL, `cli.ts`). See [doc/milestone-v0.2-key-provider.md](./doc/milestone-v0.2-key-provider.md).
 - `webui/` — the browser device: Vite + preact + PrimeReact PWA. A manual key-provider front-end built on the `key-provider` core: unlock the PRF-encrypted vault (PEM + provider identity + consumer PSKs), then Inbox (enrollments + token requests, polled), Consumers (enroll command, revoke) and Audit. No policy or auto mode — the human is the gate.
-- `key-consumer/cmiw` — bash key-consumer client (bash + openssl + curl + jq): `enroll`, `request-github-token`, `git-credential`. Tested by `make test-cli`.
+- `workload-agent/paranoiac` — the key-consumer client: ONE python >= 3.11 stdlib-only file (plus `openssl` for X25519), copy-installable (`paranoiac install`). `register`, `token`, `git-cred`, `gh` chain loader, `alias`, `status`, `install`. Plan and decisions: [workload-agent/PLAN.md](./workload-agent/PLAN.md). Unit tests: `make test-agent` (stdlib unittest); full stack: `make test-cli`.
 
 ## Common commands
 
@@ -38,8 +38,9 @@ Per package: `pnpm --filter @paranoiac/api <script>` etc.
 ## Testing
 
 ```sh
-make test           # unit tests (vitest) across all packages, plus test-cli
-make test-cli       # full stack, no browser, no real GitHub: relay (local D1) + daemon + the real bash client + real `git credential fill` against a fake GitHub (JWT-verifying; mint/lookup failures, revoke), and relay outage/reset recovery
+make test           # unit tests (vitest) across all packages, plus test-agent and test-cli
+make test-agent     # workload-agent unit tests (python unittest, no installs)
+make test-cli       # full stack, no browser, no real GitHub: relay (local D1) + daemon + the real `paranoiac` client + real `git credential fill` against a fake GitHub (JWT-verifying; mint/lookup failures, revoke), and relay outage/reset recovery
 make e2e            # browser e2e tests, headed (default; app-shell smoke test only)
 make e2e-headless   # browser e2e tests, headless
 ```
@@ -87,7 +88,7 @@ pnpm provider --config key-provider.yaml            # manual: you approve in the
 pnpm provider --config key-provider.yaml --mode auto # policy mints with no human
 ```
 
-On start it prints the `cmiw enroll --relay … --provider …` line for the
+On start it prints the `paranoiac register --relay … --provider …` line for the
 consumer. The config (policy, PEM path) is re-read on every decision — no
 restart. In the REPL, `approve <n> for 30m` also grants that consumer/repo for a while (`grants` lists). The daemon never exits on relay trouble: it logs the disconnect, backs off,
 re-registers its identity if the relay lost its database, and logs the reconnect. Enrollment always needs a human: compare the fingerprint the consumer

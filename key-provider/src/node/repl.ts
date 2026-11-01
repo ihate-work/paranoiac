@@ -244,7 +244,7 @@ export class Repl {
       case "info":
         out(
           `provider id: ${this.daemon.providerId}\nrelay:       ${this.daemon.relayUrl}\n`
-            + `enroll a consumer:\n  cmiw enroll --relay ${this.daemon.relayUrl} --provider ${this.daemon.providerId} --label NAME`,
+            + `enroll a consumer:\n  paranoiac register --relay ${this.daemon.relayUrl} --provider ${this.daemon.providerId} --label NAME`,
         );
         return true;
       default:

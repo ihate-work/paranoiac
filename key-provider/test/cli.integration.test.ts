@@ -2,13 +2,13 @@
  * Full-stack check of the cross-language contract. Real pieces:
  *   - W: the actual Hono app on a real local D1 (miniflare), real migration
  *   - provider: the real Daemon (long-polling W), real state/config files
- *   - consumer: the actual bash `key-consumer/cmiw` (openssl X25519/HKDF/HMAC/CBC)
+ *   - consumer: the actual `workload-agent/paranoiac` (Python; openssl X25519, pure-Python AES)
  * Fake piece: GitHub — but one that verifies the RS256 app-JWT signature.
  * This replaces the old mock-broker round-trip (`make test-cli`).
  */
 import { serve } from "@hono/node-server";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -22,7 +22,7 @@ import { ConfigSource, Daemon, ensureRegistered, type Item, StateStore } from ".
 import { fakeGithub, genRsa } from "./helpers";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const CLI = join(here, "../../key-consumer/cmiw");
+const CLI = join(here, "../../workload-agent/paranoiac");
 
 const closers: Array<() => unknown> = [];
 afterAll(async () => {
@@ -79,14 +79,14 @@ interface Run {
   stderr: string;
 }
 
-/** Run the bash client without blocking the event loop (the daemon lives in this process). */
+/** Run the paranoiac client without blocking the event loop (the daemon lives in this process). */
 function runCli(
   args: string[],
   env: Record<string, string>,
   input?: string,
 ): { done: Promise<Run>; stderr: () => string } {
-  const child = spawn("bash", [CLI, ...args], {
-    env: { ...process.env, PARANOIAC_POLL_INTERVAL: "1", ...env },
+  const child = spawn("python3", ["-I", CLI, ...args], {
+    env: { ...process.env, PARANOIAC_POLL_INTERVAL: "1", PARANOIAC_NO_CACHE: "1", ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let stdout = "", stderr = "";
@@ -189,10 +189,10 @@ beforeAll(async () => {
 const providerId = () => (t as unknown as { providerId: string }).providerId;
 
 test(
-  "enroll: the fingerprint the bash client prints is the one the provider shows; both derive the same PSK",
+  "enroll: the fingerprint the paranoiac client prints is the one the provider shows; both derive the same PSK",
   async () => {
     const enroll = runCli([
-      "enroll",
+      "register",
       "--relay",
       t.relayUrl,
       "--provider",
@@ -209,7 +209,7 @@ test(
     if (item.kind !== "enroll") throw new Error("unreachable");
     expect(item.label).toBe("devbox");
     expect(printed).toBe(item.fingerprint); // the human compare, automated
-    expect(printed).toBe(await fingerprint(item.consumerPublicKey)); // bash's SHA-256/grouping == JS's
+    expect(printed).toBe(await fingerprint(item.consumerPublicKey)); // paranoiac's SHA-256/grouping == JS's
 
     await t.daemon.approve(item.n);
     const res = await enroll.done;
@@ -219,20 +219,20 @@ test(
     expect(statSync(join(t.home, "identity.json")).mode & 0o777).toBe(0o600);
     const mine = t.daemon.consumers.find((w) => w.consumerId === identity.consumerId);
     expect(mine).toBeTruthy();
-    expect(identity.psk).toBe(mine!.psk); // X25519 + HKDF interop: bash openssl == WebCrypto
+    expect(identity.psk).toBe(mine!.psk); // X25519 + HKDF interop: paranoiac == WebCrypto
     expect(identity.relay).toBe(t.relayUrl);
   },
   60_000,
 );
 
 test("enroll again without --force refuses; with a wrong provider id the relay can't even find it", async () => {
-  const again = await runCli(["enroll", "--relay", t.relayUrl, "--provider", providerId()], t.env)
+  const again = await runCli(["register", "--relay", t.relayUrl, "--provider", providerId()], t.env)
     .done;
   expect(again.code).toBe(1);
   expect(again.stderr).toMatch(/already enrolled/);
 
   const wrong = await runCli([
-    "enroll",
+    "register",
     "--relay",
     t.relayUrl,
     "--provider",
@@ -253,7 +253,7 @@ test("enroll aborts if the relay serves a key that doesn't hash to the provider 
   closers.push(() => evil.close());
   const port = await listen(evil);
   const r = await runCli([
-    "enroll",
+    "register",
     "--relay",
     `http://127.0.0.1:${port}`,
     "--provider",
@@ -267,7 +267,7 @@ test("enroll aborts if the relay serves a key that doesn't hash to the provider 
 test("a denied enrollment leaves no identity behind", async () => {
   const home = join(t.home, "denied");
   const enroll = runCli([
-    "enroll",
+    "register",
     "--relay",
     t.relayUrl,
     "--provider",
@@ -293,7 +293,7 @@ test(
     t.daemon.setMode("auto");
 
     const res = await runCli([
-      "request-github-token",
+      "token",
       "--owner",
       "acme",
       "--repo",
@@ -316,12 +316,12 @@ test(
 test(
   "auto mode: no --perm asks for contents=write (within the ceiling); --perm overrides",
   async () => {
-    const d = await runCli(["request-github-token", "--owner", "acme", "--repo", "gadgets"], t.env)
+    const d = await runCli(["token", "--owner", "acme", "--repo", "gadgets"], t.env)
       .done;
     expect(d.stdout.trim()).toBe("ghs_fake_gadgets_contents");
     expect(t.ghCalls.at(-1)!.body.permissions).toEqual({ contents: "write" });
     const w = await runCli([
-      "request-github-token",
+      "token",
       "--owner",
       "acme",
       "--repo",
@@ -337,12 +337,12 @@ test(
 
 test("auto mode: a request outside the policy is denied and never reaches GitHub", async () => {
   const before = t.ghCalls.length;
-  const over = await runCli(["request-github-token", "--owner", "other", "--repo", "thing"], t.env)
+  const over = await runCli(["token", "--owner", "other", "--repo", "thing"], t.env)
     .done;
   expect(over.code).toBe(1);
   expect(over.stderr).toMatch(/denied/);
   const admin = await runCli([
-    "request-github-token",
+    "token",
     "--owner",
     "acme",
     "--repo",
@@ -356,7 +356,7 @@ test("auto mode: a request outside the policy is denied and never reaches GitHub
 
 test("a GitHub-side failure reaches the consumer as a provider error, not a timeout", async () => {
   const r = await runCli(
-    ["request-github-token", "--owner", "acme", "--repo", "not-installed"],
+    ["token", "--owner", "acme", "--repo", "not-installed"],
     t.env,
   ).done;
   expect(r.code).toBe(1);
@@ -368,7 +368,7 @@ test(
   async () => {
     t.daemon.setMode("manual");
     const req = runCli([
-      "request-github-token",
+      "token",
       "--owner",
       "acme",
       "--repo",
@@ -383,7 +383,7 @@ test(
     await t.daemon.approve(item.n);
     expect((await req.done).stdout.trim()).toBe("ghs_fake_widgets_contents");
 
-    const req2 = runCli(["request-github-token", "--owner", "acme", "--repo", "widgets"], t.env);
+    const req2 = runCli(["token", "--owner", "acme", "--repo", "widgets"], t.env);
     const item2 = await waitFor("second request", () => itemsOf("request")[0]);
     await t.daemon.deny(item2.n);
     const res2 = await req2.done;
@@ -450,7 +450,7 @@ test(
   async () => {
     const id = JSON.parse(readFileSync(join(t.home, "identity.json"), "utf8"));
     const wrong = Buffer.alloc(32, 7).toString("base64url");
-    const r = await runCli(["request-github-token", "--owner", "acme", "--repo", "widgets"], {
+    const r = await runCli(["token", "--owner", "acme", "--repo", "widgets"], {
       PARANOIAC_CONSUMER_ID: id.consumerId,
       PARANOIAC_PSK: wrong,
       PARANOIAC_WORKER_URL: t.relayUrl,
@@ -473,18 +473,18 @@ test("audit: the relay recorded issued / denied / error outcomes with scope but 
 
 test("revoke: the consumer can no longer even submit requests", async () => {
   await t.daemon.revokeConsumer("devbox");
-  const r = await runCli(["request-github-token", "--owner", "acme", "--repo", "widgets"], t.env)
+  const r = await runCli(["token", "--owner", "acme", "--repo", "widgets"], t.env)
     .done;
   expect(r.code).toBe(1);
   expect(r.stderr).toMatch(/failed to submit request/);
 }, 60_000);
 
 test("not enrolled: a clear error pointing at `enroll`", async () => {
-  const r = await runCli(["request-github-token", "--owner", "a", "--repo", "b"], {
+  const r = await runCli(["token", "--owner", "a", "--repo", "b"], {
     PARANOIAC_HOME: join(t.home, "empty"),
   }).done;
   expect(r.code).toBe(1);
-  expect(r.stderr).toMatch(/not enrolled.*cmiw enroll/);
+  expect(r.stderr).toMatch(/not enrolled.*paranoiac register/);
 });
 
 /* --------------- second consumer ("ci"): GitHub failure modes, revocation, grants --------------- */
@@ -495,7 +495,7 @@ async function enrollCi() {
   ci.home = join(t.home, "ci");
   ci.env = { PARANOIAC_HOME: ci.home };
   const enroll = runCli(
-    ["enroll", "--relay", t.relayUrl, "--provider", providerId(), "--label", "ci"],
+    ["register", "--relay", t.relayUrl, "--provider", providerId(), "--label", "ci"],
     ci.env,
   );
   const item = await waitFor(
@@ -506,7 +506,7 @@ async function enrollCi() {
   expect((await enroll.done).code).toBe(0);
 }
 
-const WIDGETS = ["request-github-token", "--owner", "acme", "--repo", "widgets"];
+const WIDGETS = ["token", "--owner", "acme", "--repo", "widgets"];
 
 test(
   "ci enrolls; GitHub refusing the mint (App lacks the permission) reaches it as a provider error",
@@ -542,7 +542,7 @@ test(
           "-c",
           "credential.helper=",
           "-c",
-          `credential.helper=!bash ${CLI} git-credential`,
+          `credential.helper=!python3 -I ${CLI} git-cred`,
           "-c",
           "credential.useHttpPath=true",
           "credential",
@@ -591,10 +591,39 @@ test("approve <n> for a period: the next request returns without touching the in
   expect(t.ghCalls.length).toBeGreaterThan(before);
 
   // a different repo still needs a human
-  const other = runCli(["request-github-token", "--owner", "acme", "--repo", "gadgets"], ci.env);
+  const other = runCli(["token", "--owner", "acme", "--repo", "gadgets"], ci.env);
   const item2 = await waitFor("gadgets request in inbox", () => itemsOf("request")[0]);
   await t.daemon.deny(item2.n);
   expect((await other.done).code).toBe(1);
+}, 120_000);
+
+test("token cache: a second token for the same repo is served locally; the gh loader uses it", async () => {
+  const cached = { ...ci.env, PARANOIAC_NO_CACHE: "" }; // cache on (the harness turns it off)
+  rmSync(join(ci.home, "tokens.json"), { force: true }); // the git-credential test above cached one
+  const before = t.ghCalls.length;
+  const one = await runCli(WIDGETS, cached).done; // grant is active: issued without a human
+  expect(one.code, one.stderr).toBe(0);
+  const mid = t.ghCalls.length;
+  expect(mid).toBeGreaterThan(before);
+  const two = await runCli(WIDGETS, cached).done;
+  expect(two.stdout.trim()).toBe(one.stdout.trim());
+  expect(t.ghCalls.length).toBe(mid); // no new mint
+  expect(statSync(join(ci.home, "tokens.json")).mode & 0o777).toBe(0o600);
+
+  // `gh` is the same program under another name: it execs the real gh with GH_TOKEN
+  const bin = join(dirname(ci.home), "ghbin");
+  const real = join(dirname(ci.home), "realgh");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(real, { recursive: true });
+  symlinkSync(CLI, join(bin, "gh"));
+  writeFileSync(join(real, "gh"), '#!/bin/sh\necho "gh $* token=$GH_TOKEN"\n', { mode: 0o755 });
+  const g = await runCli(["gh", "api", "-R", "acme/widgets", "repos/acme/widgets"], {
+    ...cached,
+    PATH: `${bin}:${real}:${process.env.PATH}`,
+  }).done;
+  expect(g.code, g.stderr).toBe(0);
+  expect(g.stdout.trim()).toBe(`gh api -R acme/widgets repos/acme/widgets token=${one.stdout.trim()}`);
+  expect(t.ghCalls.length).toBe(mid); // served from the cache
 }, 120_000);
 
 test("revoking a consumer deletes its live tokens at GitHub, and it can't ask again", async () => {

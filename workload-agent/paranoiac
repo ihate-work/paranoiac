@@ -1,0 +1,900 @@
+#!/usr/bin/env python3
+# paranoiac-meta: {"name":"paranoiac","version":"0.1.0"}
+"""paranoiac — the workload agent: gets short-lived, scoped tokens from a key-provider.
+
+A key-provider (the browser device, or the headless daemon) approves each request
+through a blind relay. This file is the whole client: copy it anywhere and run it
+(python >= 3.11, stdlib only, plus `openssl` for X25519).
+
+  paranoiac register --relay URL --provider ID [--label NAME]   # once; alias: enroll
+  paranoiac token --owner O --repo R [--perm k=v]... [--reason ...]
+  paranoiac git-cred get                  # git credential helper (alias bin: paranoiac-git-cred)
+  paranoiac gh ...                        # chain-loads the real gh with GH_TOKEN (alias bin: gh)
+  paranoiac install [--dest DIR]          # copy this file into place (default ~/.local/bin)
+  paranoiac alias [--install NAME | --install-all]
+  paranoiac status                        # doctor
+
+Enrollment agrees a secret (PSK) with the provider via X25519; it never crosses the
+relay. State lives in $PARANOIAC_HOME (default ~/.config/paranoiac): identity.json and
+tokens.json, both 0600. PARANOIAC_CONSUMER_ID / PARANOIAC_PSK / PARANOIAC_WORKER_URL
+override the identity file (used by tests; the token cache is then off).
+
+Crypto contract (must match shared/src/index.ts CRYPTO and key-provider/src/enroll.ts):
+  enroll:   PSK = HKDF-SHA256(X25519(c_priv, P_pub), info = "paranoiac/v1/enroll-psk\\n<enrollId>\\n<C_pub>\\n<P_pub>")
+            fingerprint = hex(SHA-256(raw pubkey)[0:8]) grouped by 4
+            provider id = b64url(SHA-256(raw P_pub)[0:16])   (checked against --provider)
+            confirm     = HMAC(k_auth, "paranoiac/v1/enroll-confirm.<enrollId>.<consumerId>")
+  k_auth = HKDF(psk, "paranoiac/v1/request-hmac"); k_enc = ".../response-enc"; k_mac = ".../response-mac"
+  request:  payload = base64url(json(body)); mac = HMAC(k_auth, payload)
+  response: tag = HMAC(k_mac, "<iv>.<ciphertext>.<requestId>.<consumerId>")
+            plaintext = AES-256-CBC-decrypt(k_enc, iv, ciphertext)   (pure Python: no key on argv)
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, NoReturn
+
+NAME = "paranoiac"
+VERSION = "0.1.0"
+ALIASES = {"paranoiac-git-cred": "standalone", "gh": "chain loader"}
+
+POLL_INTERVAL = float(os.environ.get("PARANOIAC_POLL_INTERVAL", "2"))
+POLL_TIMEOUT = float(os.environ.get("PARANOIAC_POLL_TIMEOUT", "300"))  # matches the relay window
+TOKEN_MARGIN = 300  # reuse a cached token until this many seconds before it expires
+PROBE_ENV = "PARANOIAC_PROBE"  # set while probing PATH candidates for the real gh
+
+log = logging.getLogger(NAME)
+
+
+class Die(Exception):
+    """A user-facing failure: logged as an error, exit status 1."""
+
+
+def die(msg: str) -> NoReturn:
+    raise Die(msg)
+
+
+def setup_logging() -> None:
+    level = os.environ.get("PARANOIAC_LOG", "info").upper()
+    h = logging.StreamHandler(sys.stderr)
+
+    class Fmt(logging.Formatter):
+        def format(self, r: logging.LogRecord) -> str:
+            msg = r.getMessage()
+            return f"{NAME}: {msg}" if r.levelno <= logging.INFO and r.levelno != logging.DEBUG \
+                else f"{NAME}: {r.levelname.lower()}: {msg}"
+
+    h.setFormatter(Fmt())
+    log.addHandler(h)
+    log.setLevel(getattr(logging, level, logging.INFO))
+    log.propagate = False
+
+
+# ---- providers (what a host means) -------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Kind:
+    """A token provider type the agent knows how to ask for."""
+
+    name: str  # the `scope.provider` on the wire
+    default_perms: dict[str, str]
+    git_username: str
+
+
+KINDS = {"github-app": Kind("github-app", {"contents": "write"}, "x-access-token")}
+# host -> provider kind. Only hosts listed here are ever answered; add GitLab, ssh-CA, ... here.
+HOST_KINDS = {"github.com": "github-app"}
+
+
+def parse_remote(url: str) -> tuple[str, str, str] | None:
+    """(host, owner, repo) of a git remote URL, or None."""
+    m = re.match(r"^(?:https?|ssh|git)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+    if not m:
+        m = re.match(r"^(?:[^@/]+@)?([^/:@]+):([^/]+)/([^/]+?)(?:\.git)?/?$", url)  # scp-like
+    return (m.group(1).lower(), m.group(2), m.group(3)) if m else None
+
+
+# ---- encodings & crypto ------------------------------------------------------------
+
+
+def b64url(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def b64url_dec(s: str) -> bytes:
+    s = s.replace("-", "+").replace("_", "/")
+    return base64.b64decode(s + "=" * (-len(s) % 4))
+
+
+def hkdf(key: bytes, info: str) -> bytes:
+    """HKDF-SHA256, empty salt, one 32-byte block."""
+    prk = hmac.new(b"\0" * 32, key, hashlib.sha256).digest()
+    return hmac.new(prk, info.encode() + b"\x01", hashlib.sha256).digest()
+
+
+def hmac_hex(key: bytes, data: str) -> str:
+    return hmac.new(key, data.encode(), hashlib.sha256).hexdigest()
+
+
+def fingerprint(raw_pub: bytes) -> str:
+    h = hashlib.sha256(raw_pub).hexdigest()[:16]
+    return "-".join(h[i : i + 4] for i in range(0, 16, 4))
+
+
+_SPKI_X25519 = bytes.fromhex("302a300506032b656e032100")
+
+
+def _openssl(args: list[str], stdin: bytes = b"", fds: tuple[bytes, ...] = ()) -> bytes:
+    """Run openssl with no shell, a minimal env and secrets only on pipes.
+
+    Each item of `fds` is exposed to the child as /dev/fd/N (substituted for {0}, {1}, …).
+    Nothing secret ever appears in argv or on disk.
+    """
+    rs: list[int] = []
+    try:
+        for data in fds:
+            r, w = os.pipe()
+            os.write(w, data)  # small (PEM): fits the pipe buffer, so no reader is needed yet
+            os.close(w)
+            rs.append(r)
+        argv = ["openssl", *args]
+        for i, r in enumerate(rs):
+            argv = [a.replace("{%d}" % i, f"/dev/fd/{r}") for a in argv]
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C"}
+        p = subprocess.run(argv, input=stdin, capture_output=True, env=env, pass_fds=rs, timeout=15)
+    except FileNotFoundError:
+        die("openssl not found (needed for X25519)")
+    except subprocess.TimeoutExpired:
+        die("openssl timed out")
+    finally:
+        for r in rs:
+            os.close(r)
+    if p.returncode != 0:
+        die(f"openssl {args[0]} failed: {p.stderr.decode(errors='replace').strip()[:200]}")
+    return p.stdout
+
+
+def x25519_keypair() -> tuple[bytes, bytes]:
+    """(private PEM, raw 32-byte public key)."""
+    pem = _openssl(["genpkey", "-algorithm", "X25519"])
+    der = _openssl(["pkey", "-pubout", "-outform", "DER"], stdin=pem)
+    return pem, der[-32:]
+
+
+def x25519_derive(priv_pem: bytes, peer_raw: bytes) -> bytes:
+    body = base64.encodebytes(_SPKI_X25519 + peer_raw).decode()
+    peer_pem = f"-----BEGIN PUBLIC KEY-----\n{body}-----END PUBLIC KEY-----\n".encode()
+    return _openssl(["pkeyutl", "-derive", "-inkey", "{0}", "-peerkey", "{1}"], fds=(priv_pem, peer_pem))
+
+
+# AES-256 decrypt (CBC, PKCS#7), pure Python. Only ever applied to a ciphertext whose
+# HMAC tag has already verified; the point is that the key never goes on a command line.
+def _aes_tables() -> tuple[list[int], list[int]]:
+    sbox = [0] * 256
+    p = q = 1
+    while True:
+        p ^= ((p << 1) & 0xFF) ^ (0x1B if p & 0x80 else 0)  # p *= 3
+        q ^= q << 1
+        q ^= q << 2
+        q ^= q << 4
+        q &= 0xFF
+        if q & 0x80:
+            q ^= 0x09  # q /= 3
+        rot = lambda x, n: ((x << n) | (x >> (8 - n))) & 0xFF  # noqa: E731
+        sbox[p] = q ^ rot(q, 1) ^ rot(q, 2) ^ rot(q, 3) ^ rot(q, 4) ^ 0x63
+        if p == 1:
+            break
+    sbox[0] = 0x63
+    inv = [0] * 256
+    for i, v in enumerate(sbox):
+        inv[v] = i
+    return sbox, inv
+
+
+_SBOX, _INV = _aes_tables()
+
+
+def _xt(a: int) -> int:
+    return ((a << 1) ^ 0x1B) & 0xFF if a & 0x80 else a << 1
+
+
+def _gmul(a: int, b: int) -> int:
+    r = 0
+    while b:
+        if b & 1:
+            r ^= a
+        a, b = _xt(a), b >> 1
+    return r
+
+
+_MUL = {n: [_gmul(x, n) for x in range(256)] for n in (9, 11, 13, 14)}
+
+
+def _expand_key(key: bytes) -> list[list[int]]:
+    w = [list(key[4 * i : 4 * i + 4]) for i in range(8)]
+    rcon = 1
+    for i in range(8, 60):
+        t = list(w[i - 1])
+        if i % 8 == 0:
+            t = [_SBOX[b] for b in t[1:] + t[:1]]
+            t[0] ^= rcon
+            rcon = _xt(rcon)
+        elif i % 8 == 4:
+            t = [_SBOX[b] for b in t]
+        w.append([a ^ b for a, b in zip(w[i - 8], t)])
+    return w
+
+
+def _decrypt_block(w: list[list[int]], block: bytes) -> bytes:
+    s = list(block)
+
+    def add(rnd: int) -> None:
+        for c in range(4):
+            for r in range(4):
+                s[4 * c + r] ^= w[4 * rnd + c][r]
+
+    def inv_shift_sub() -> None:
+        old = s[:]
+        for c in range(4):
+            for r in range(4):
+                s[r + 4 * ((c + r) % 4)] = _INV[old[r + 4 * c]]
+
+    add(14)
+    for rnd in range(13, 0, -1):
+        inv_shift_sub()
+        add(rnd)
+        for c in range(4):
+            a0, a1, a2, a3 = s[4 * c : 4 * c + 4]
+            s[4 * c : 4 * c + 4] = [
+                _MUL[14][a0] ^ _MUL[11][a1] ^ _MUL[13][a2] ^ _MUL[9][a3],
+                _MUL[9][a0] ^ _MUL[14][a1] ^ _MUL[11][a2] ^ _MUL[13][a3],
+                _MUL[13][a0] ^ _MUL[9][a1] ^ _MUL[14][a2] ^ _MUL[11][a3],
+                _MUL[11][a0] ^ _MUL[13][a1] ^ _MUL[9][a2] ^ _MUL[14][a3],
+            ]
+    inv_shift_sub()
+    add(0)
+    return bytes(s)
+
+
+def aes256_cbc_decrypt(key: bytes, iv: bytes, ct: bytes) -> bytes:
+    if len(key) != 32 or len(iv) != 16 or not ct or len(ct) % 16:
+        raise ValueError("bad AES-256-CBC input")
+    w = _expand_key(key)
+    out, prev = bytearray(), iv
+    for i in range(0, len(ct), 16):
+        blk = ct[i : i + 16]
+        out += bytes(a ^ b for a, b in zip(_decrypt_block(w, blk), prev))
+        prev = blk
+    pad = out[-1]
+    if not 1 <= pad <= 16 or out[-pad:] != bytes([pad]) * pad:
+        raise ValueError("bad padding")
+    return bytes(out[:-pad])
+
+
+# ---- relay client --------------------------------------------------------------------
+
+
+class RelayError(Exception):
+    def __init__(self, msg: str, status: int | None = None):
+        super().__init__(msg)
+        self.status = status
+
+
+def relay_call(url: str, body: Any = None, timeout: float = 20) -> Any:
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, headers={"content-type": "application/json"} if data else {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        raise RelayError(f"HTTP {e.code} from {url}", e.code) from None
+    except (urllib.error.URLError, OSError, TimeoutError) as e:
+        raise RelayError(f"{url}: {getattr(e, 'reason', e)}") from None
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        raise RelayError(f"{url}: not JSON") from None
+
+
+# ---- state: identity and token cache -------------------------------------------------
+
+
+def state_dir() -> Path:
+    if os.environ.get("PARANOIAC_HOME"):
+        return Path(os.environ["PARANOIAC_HOME"])
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "paranoiac"
+
+
+def write_private(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+@dataclass
+class Identity:
+    consumer_id: str
+    psk: bytes
+    relay: str
+    from_env: bool = False
+
+
+def load_identity() -> Identity:
+    cid, psk, relay = (os.environ.get(k, "") for k in ("PARANOIAC_CONSUMER_ID", "PARANOIAC_PSK", "PARANOIAC_WORKER_URL"))
+    path = state_dir() / "identity.json"
+    if not (cid and psk and relay) and path.exists():
+        try:
+            d = json.loads(path.read_text())
+        except ValueError:
+            die(f"{path} is not valid JSON")
+        if d.get("version") != 2:
+            die(f"{path} is from the old cmiw client; run: paranoiac register --force --relay URL --provider ID")
+        cid, psk, relay = cid or d.get("consumerId", ""), psk or d.get("psk", ""), relay or d.get("relay", "")
+    if not (cid and psk and relay):
+        die(f"not enrolled. Run: paranoiac register --relay URL --provider ID  (identity file: {path})")
+    return Identity(cid, b64url_dec(psk), relay.rstrip("/"), from_env=bool(os.environ.get("PARANOIAC_PSK")))
+
+
+def _cache_path() -> Path:
+    return state_dir() / "tokens.json"
+
+
+def _cache_load() -> list[dict[str, Any]]:
+    try:
+        entries = json.loads(_cache_path().read_text())
+        return [e for e in entries if _expires(e["expiresAt"]) > time.time()]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def _cache_key(ident: Identity, kind: str, host: str, owner: str, repo: str, perms: dict[str, str]) -> str:
+    return json.dumps([ident.consumer_id, kind, host, owner.lower(), repo.lower(), sorted(perms.items())])
+
+
+def _expires(s: str) -> float:
+    return dt.datetime.fromisoformat(s).timestamp()
+
+
+def cache_get(key: str) -> dict[str, Any] | None:
+    if os.environ.get("PARANOIAC_NO_CACHE"):
+        return None
+    for e in _cache_load():
+        if e.get("key") == key and _expires(e["expiresAt"]) - time.time() > TOKEN_MARGIN:
+            return e
+    return None
+
+
+def cache_put(key: str, token: str, expires_at: str) -> None:
+    if os.environ.get("PARANOIAC_NO_CACHE"):
+        return
+    entries = [e for e in _cache_load() if e.get("key") != key]
+    entries.append({"key": key, "token": token, "expiresAt": expires_at})
+    try:
+        write_private(_cache_path(), json.dumps(entries))
+    except OSError as e:
+        log.warning("could not write the token cache: %s", e)
+
+
+# ---- register (enroll) ---------------------------------------------------------------
+
+
+def cmd_register(a: argparse.Namespace) -> None:
+    relay = a.relay.rstrip("/")
+    label = a.label or f"{os.environ.get('USER') or 'user'}@{os.uname().nodename}"
+    path = state_dir() / "identity.json"
+    if path.exists() and not a.force:
+        die(f"already enrolled ({path}); use --force to replace it")
+
+    # 1. Fetch the provider's key and pin it to the id the user gave us. A relay that
+    #    swaps the key cannot also forge a matching id.
+    try:
+        presp = relay_call(f"{relay}/provider/{urllib.parse.quote(a.provider)}")
+    except RelayError as e:
+        die(f"could not fetch provider {a.provider} from {relay}: {e}")
+    p_pub = (presp or {}).get("publicKey")
+    if not p_pub:
+        die("relay returned no provider key")
+    p_raw = b64url_dec(p_pub)
+    if len(p_raw) != 32:
+        die("provider key has the wrong length")
+    if b64url(hashlib.sha256(p_raw).digest()[:16]) != a.provider:
+        die("provider key does not match provider id — the relay may be tampering; aborting")
+
+    # 2. Ephemeral X25519 keypair.
+    priv_pem, c_raw = x25519_keypair()
+    c_pub, enroll_id = b64url(c_raw), str(uuid.uuid4())
+    fp = fingerprint(c_raw)
+    try:
+        relay_call(f"{relay}/enroll", {"providerId": a.provider, "enrollId": enroll_id, "label": label, "publicKey": c_pub})
+    except RelayError as e:
+        die(f"failed to submit enrollment: {e}")
+    log.info('enrollment submitted as "%s".', label)
+    log.info("fingerprint  %s", fp)
+    log.info("approve it on the provider ONLY if it shows this same fingerprint. Waiting…")
+
+    # 3. Wait for the provider's decision.
+    waited, fails, resp = 0.0, 0, {}
+    q = urllib.parse.urlencode({"providerId": a.provider, "enrollId": enroll_id})
+    while True:
+        try:
+            resp = relay_call(f"{relay}/enroll/response?{q}", timeout=15) or {}
+            fails = 0
+        except RelayError as e:
+            fails += 1
+            if fails >= 5:
+                die(f"lost contact with the relay at {relay}: {e}")
+            resp = {}
+        status = resp.get("status", "pending")
+        if status == "approved":
+            break
+        if status == "denied":
+            die("enrollment denied by the provider")
+        waited += POLL_INTERVAL
+        if waited >= a.timeout:
+            die(f"timed out after {a.timeout}s waiting for the provider to approve (is it running? approve in its REPL: 'ls', then 'approve <n>')")
+        if int(waited) % 30 < POLL_INTERVAL and int(waited) >= 30:
+            log.info("still waiting for approval (%ds of %ds)…", waited, a.timeout)
+        time.sleep(POLL_INTERVAL)
+
+    # 4. Agree the PSK, then check the provider's key confirmation before trusting it.
+    consumer_id = resp["consumerId"]
+    secret = x25519_derive(priv_pem, p_raw)
+    psk = hkdf(secret, f"paranoiac/v1/enroll-psk\n{enroll_id}\n{c_pub}\n{p_pub}")
+    expected = hmac_hex(hkdf(psk, "paranoiac/v1/request-hmac"), f"paranoiac/v1/enroll-confirm.{enroll_id}.{consumer_id}")
+    if not hmac.compare_digest(expected, str(resp.get("confirm", ""))):
+        die("enrollment confirmation mismatch — not storing an identity")
+    ident = {
+        "version": 2, "consumerId": consumer_id, "psk": b64url(psk), "relay": relay,
+        "providerId": a.provider, "label": label,
+        "enrolledAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+    }
+    write_private(path, json.dumps(ident, indent=2) + "\n")
+    log.info("enrolled as %s (identity saved to %s)", consumer_id, path)
+
+
+# ---- token requests ------------------------------------------------------------------
+
+
+def request_token(
+    owner: str, repo: str, reason: str = "", perms: dict[str, str] | None = None,
+    kind: str = "github-app", host: str = "github.com",
+) -> tuple[str, str]:
+    """Ask the provider for a token (or reuse a cached one): (token, expiresAt)."""
+    ident = load_identity()
+    perms = perms or dict(KINDS[kind].default_perms)
+    key = _cache_key(ident, kind, host, owner, repo, perms)
+    if not ident.from_env and (hit := cache_get(key)):
+        log.debug("token cache hit for %s/%s", owner, repo)
+        return hit["token"], hit["expiresAt"]
+
+    request_id = str(uuid.uuid4())
+    scope = {"provider": kind, "owner": owner, "repo": repo, "permissions": perms}
+    body: dict[str, Any] = {"consumerId": ident.consumer_id, "requestId": request_id, "issuedAt": int(time.time()), "scope": scope}
+    if reason:
+        body["reason"] = reason
+    payload = b64url(json.dumps(body, separators=(",", ":")).encode())
+    mac = hmac_hex(hkdf(ident.psk, "paranoiac/v1/request-hmac"), payload)
+    try:
+        relay_call(f"{ident.relay}/request", {"payload": payload, "mac": mac})
+    except RelayError as e:
+        die(f"failed to submit request: {e}")
+    log.info("request %s submitted; awaiting approval…", request_id)
+
+    q = urllib.parse.urlencode({"consumerId": ident.consumer_id, "requestId": request_id})
+    waited = 0.0
+    while True:
+        try:
+            resp = relay_call(f"{ident.relay}/response?{q}", timeout=15) or {}
+        except RelayError as e:
+            log.debug("poll failed (will retry): %s", e)
+            resp = {}
+        status = resp.get("status", "pending")
+        if status == "issued":
+            token, expires_at = decrypt_response(ident, request_id, resp["response"])
+            if not ident.from_env:
+                cache_put(key, token, expires_at)
+            return token, expires_at
+        if status == "denied":
+            die("request denied by approver")
+        if status == "error":
+            die(f"provider error: {resp.get('detail') or 'unknown'}")
+        waited += POLL_INTERVAL
+        if waited >= POLL_TIMEOUT:
+            die("timed out waiting for approval")
+        time.sleep(POLL_INTERVAL)
+
+
+def decrypt_response(ident: Identity, request_id: str, r: dict[str, str]) -> tuple[str, str]:
+    """Verify the tag, then decrypt."""
+    tag_input = f"{r['iv']}.{r['ciphertext']}.{request_id}.{ident.consumer_id}"
+    expected = hmac_hex(hkdf(ident.psk, "paranoiac/v1/response-mac"), tag_input)
+    if not hmac.compare_digest(expected, r.get("tag", "")):
+        die("response tag mismatch — refusing to decrypt")
+    try:
+        plain = aes256_cbc_decrypt(hkdf(ident.psk, "paranoiac/v1/response-enc"), b64url_dec(r["iv"]), b64url_dec(r["ciphertext"]))
+        d = json.loads(plain)
+    except ValueError:
+        die("could not decrypt the response")
+    if d.get("requestId") != request_id:
+        die("response requestId mismatch")
+    return d["token"], d["expiresAt"]
+
+
+def parse_perms(items: list[str]) -> dict[str, str]:
+    out = {}
+    for it in items:
+        k, sep, v = it.partition("=")
+        if not (k and sep and v):
+            die(f"bad permission {it!r}; expected name=level")
+        out[k] = v
+    return out
+
+
+def cmd_token(a: argparse.Namespace) -> None:
+    token, expires_at = request_token(a.owner, a.repo, a.reason or "", parse_perms(a.perm) or None)
+    print(token)  # stdout: just the token, for piping into git/gh
+    log.info("token expires at %s", expires_at)
+
+
+# ---- git credential helper -----------------------------------------------------------
+
+
+def cmd_git_cred(a: argparse.Namespace) -> None:
+    """https://git-scm.com/docs/git-credential — needs credential.useHttpPath=true so git
+    passes owner/repo. Always asks for the kind's default permissions (git can't pass flags,
+    and push needs write); the provider's policy decides."""
+    if a.action != "get":
+        sys.stdin.read()  # store/erase: nothing to do
+        return
+    kv: dict[str, str] = {}
+    for line in sys.stdin:
+        line = line.rstrip("\n")
+        if not line:
+            break
+        k, _, v = line.partition("=")
+        kv[k] = v
+    host, kind = kv.get("host", "").lower(), HOST_KINDS.get(kv.get("host", "").lower())
+    if kv.get("protocol") != "https" or not kind:
+        return  # stay silent so other helpers can answer
+    path = kv.get("path", "")
+    if not path:
+        die(f"git sent no path; run: git config --global credential.https://{host}.useHttpPath true")
+    parts = path.removesuffix(".git").split("/")
+    if len(parts) < 2 or not parts[0] or not parts[1]:
+        die(f"could not parse owner/repo from path: {path}")
+    owner, repo = parts[0], parts[1]
+    token, expires_at = request_token(owner, repo, f"git credential for {owner}/{repo}", kind=kind, host=host)
+    out = ["protocol=https", f"host={host}", f"username={KINDS[kind].git_username}", f"password={token}"]
+    try:  # lets git's `cache`/`store` helpers drop the credential when it dies (git >= 2.50)
+        out.append(f"password_expiry_utc={int(_expires(expires_at))}")
+    except ValueError:
+        pass
+    sys.stdout.write("\n".join(out) + "\n")
+
+
+# ---- gh chain loader -----------------------------------------------------------------
+
+
+def find_real(name: str) -> str | None:
+    """First `name` on $PATH that is not this program and answers `--version`."""
+    me = os.path.realpath(__file__)
+    seen: set[str] = set()
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        cand = os.path.join(d or ".", name)
+        if not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
+            continue
+        real = os.path.realpath(cand)
+        if real == me or real in seen:
+            continue
+        seen.add(real)
+        try:
+            p = subprocess.run([cand, "--version"], capture_output=True, timeout=10, env={**os.environ, PROBE_ENV: "1"})
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if p.returncode == 0:
+            return cand
+    return None
+
+
+def repo_from_args(args: list[str]) -> tuple[str, str, str] | None:
+    """(host, owner, repo) from gh's `-R/--repo`, then GH_REPO, then the cwd's origin remote."""
+    spec = None
+    for i, x in enumerate(args):
+        if x in ("-R", "--repo") and i + 1 < len(args):
+            spec = args[i + 1]
+        elif x.startswith("--repo="):
+            spec = x.split("=", 1)[1]
+        elif x.startswith("-R") and len(x) > 2:
+            spec = x[2:]
+    spec = spec or os.environ.get("GH_REPO")
+    if spec:
+        p = spec.split("/")
+        if len(p) == 2:
+            return os.environ.get("GH_HOST", "github.com").lower(), p[0], p[1]
+        if len(p) == 3:
+            return p[0].lower(), p[1], p[2]
+        die(f"cannot parse repo {spec!r}; expected OWNER/REPO")
+    try:
+        url = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return parse_remote(url) if url else None
+
+
+def cmd_gh(args: list[str]) -> NoReturn:
+    real = find_real("gh")
+    if not real:
+        die("the real gh was not found on PATH (is it installed? is this program shadowing the only gh?)")
+    env = dict(os.environ)
+    passthrough = not args or args[0] in ("--version", "--help", "-h", "help", "completion", "auth", "config", "version")
+    if not passthrough and not (env.get("GH_TOKEN") or env.get("GITHUB_TOKEN")):
+        target = repo_from_args(args)
+        if not target:
+            die("cannot tell which repo to scope the token to; pass -R OWNER/REPO, set GH_REPO, or run inside a clone with an origin remote")
+        host, owner, repo = target
+        kind = HOST_KINDS.get(host)
+        if not kind:
+            die(f"no token provider is configured for host {host}")
+        perms = parse_perms([p for p in os.environ.get("PARANOIAC_GH_PERMS", "").split(",") if p]) or None
+        env["GH_TOKEN"], _ = request_token(owner, repo, f"gh for {owner}/{repo}", perms, kind=kind, host=host)
+    os.execve(real, [real, *args], env)
+
+
+# ---- install & aliases ---------------------------------------------------------------
+
+META_RE = re.compile(rb"^# paranoiac-meta: (\{.*\})[ \t]*$", re.M)
+
+
+def read_meta(path: Path) -> dict[str, Any] | None:
+    try:
+        m = META_RE.search(path.read_bytes())
+        d = json.loads(m.group(1)) if m else None
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and d.get("name") == NAME else None
+
+
+def _stamp() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _on_path(d: Path) -> bool:
+    real = os.path.realpath(d)
+    return any(p and os.path.realpath(p) == real for p in os.environ.get("PATH", "").split(os.pathsep))
+
+
+def cmd_install(a: argparse.Namespace) -> None:
+    src = Path(os.path.realpath(__file__))
+    dest = Path(a.dest).expanduser() if a.dest else Path.home() / ".local" / "bin"
+    dest.mkdir(parents=True, exist_ok=True)
+    target = dest / NAME
+    data = src.read_bytes()
+    if target.is_symlink():
+        if os.path.realpath(target) == str(src):
+            log.info("%s already points at this file; nothing to do", target)
+            return
+        if not target.exists() or os.path.basename(os.path.realpath(target)).startswith(NAME):
+            target.unlink()  # dangling, or a link to some paranoiac: ours to replace
+        elif not a.overwrite:
+            die(f"{target} is a symlink to something else; use --overwrite")
+        else:
+            target.unlink()
+    if target.exists():
+        if target.read_bytes() == data:
+            log.info("%s is already installed (identical); nothing to do", target)
+            return
+        meta = read_meta(target)
+        if meta is None and not a.overwrite:
+            die(f"{target} is not a recognisable paranoiac; use --overwrite to move it aside and install")
+        old = f"{NAME}.{(meta or {}).get('version', 'unknown')}+{_stamp()}"
+        target.chmod(target.stat().st_mode & ~(stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+        os.replace(target, dest / old)
+        log.info("moved the old file to %s (no longer executable)", dest / old)
+    tmp = dest / f".{NAME}.new"
+    tmp.write_bytes(data)
+    tmp.chmod(0o755)
+    os.replace(tmp, target)
+    log.info("installed %s %s", target, VERSION)
+    olds = sorted(p for p in dest.glob(f"{NAME}.*+*") if p.is_file())
+    if olds:
+        log.info("old versions are kept; remove them yourself when you're sure:")
+        for p in olds:
+            print(f"  rm {p}")
+    if not _on_path(dest):
+        log.warning("%s is not on your PATH; add it, e.g.: export PATH=\"%s:$PATH\"", dest, dest)
+
+
+def _alias_dir(a: argparse.Namespace) -> Path:
+    return Path(a.dest).expanduser() if getattr(a, "dest", None) else Path(os.path.realpath(__file__)).parent
+
+
+def _alias_state(d: Path, name: str) -> str:
+    p = d / name
+    if p.is_symlink():
+        t = os.path.realpath(p)
+        return "installed" if os.path.basename(t).startswith(NAME) else "other-link"
+    return "blocked" if p.exists() else "missing"
+
+
+def cmd_alias(a: argparse.Namespace) -> None:
+    d = _alias_dir(a)
+    names = list(ALIASES) if a.install_all else ([a.install] if a.install else [])
+    for n in names:
+        if n not in ALIASES:
+            die(f"unknown alias {n!r}; known: {', '.join(ALIASES)}")
+        st, p = _alias_state(d, n), d / n
+        if st == "other-link" or st == "blocked":
+            log.warning("%s exists and is not a paranoiac alias; leaving it alone", p)
+            continue
+        if st == "installed" or p.is_symlink():
+            p.unlink()  # a (possibly dangling) paranoiac symlink
+        p.symlink_to(NAME)
+        log.info("linked %s -> %s", p, NAME)
+    print(f"aliases in {d}:")
+    for n, kindname in ALIASES.items():
+        print(f"  {n:<20} {kindname:<14} {_alias_state(d, n)}")
+    print("\nto enable them (run these yourself):")
+    print(f"  {sys.argv[0]} alias --install-all")
+    if not _on_path(d):
+        print(f'  export PATH="{d}:$PATH"          # {d} is not on PATH')
+    elif (w := shutil.which("gh")) and os.path.realpath(w) != os.path.realpath(__file__) and (d / "gh").exists():
+        print(f"  note: `gh` currently resolves to {w}, not this loader; put {d} earlier in PATH")
+    print("  git config --global credential.https://github.com.useHttpPath true")
+    print("  git config --global credential.https://github.com.helper 'cache --timeout=3000'")
+    print("  git config --global --add credential.https://github.com.helper '!paranoiac git-cred'")
+
+
+# ---- status / doctor -----------------------------------------------------------------
+
+
+def cmd_status(a: argparse.Namespace) -> None:
+    problems = 0
+
+    def out(level: str, msg: str) -> None:
+        nonlocal problems
+        problems += level == "ERROR"
+        print(f"{level:<5} {msg}")
+
+    me = os.path.realpath(__file__)
+    out("INFO", f"{NAME} {VERSION} at {me}; python {sys.version.split()[0]}")
+    try:
+        v = subprocess.run(["openssl", "version"], capture_output=True, text=True, timeout=10).stdout.strip()
+        x25519_keypair()
+        out("INFO", f"{v}; X25519 works")
+    except (OSError, Die) as e:
+        out("ERROR", f"openssl cannot do X25519: {e}")
+    out("INFO", f"state dir {state_dir()}")
+    try:
+        ident = load_identity()
+    except Die as e:
+        out("ERROR", str(e))
+        ident = None
+    if ident:
+        out("INFO", f"consumer {ident.consumer_id} at relay {ident.relay}" + (" (from env)" if ident.from_env else ""))
+        ipath = state_dir() / "identity.json"
+        if ipath.exists() and ipath.stat().st_mode & 0o077:
+            out("WARN", f"{ipath} is accessible by others; chmod 600")
+        t0 = time.time()
+        try:
+            req = urllib.request.Request(f"{ident.relay}/push/key")
+            with urllib.request.urlopen(req, timeout=10) as r:
+                date = r.headers.get("date")
+            out("INFO", f"relay reachable ({(time.time() - t0) * 1000:.0f} ms)")
+            if date:
+                from email.utils import parsedate_to_datetime
+
+                skew = time.time() - parsedate_to_datetime(date).timestamp()
+                out("WARN" if abs(skew) > 60 else "INFO", f"clock skew vs relay: {skew:+.0f}s" + (" (requests may be rejected as stale)" if abs(skew) > 60 else ""))
+        except (OSError, ValueError) as e:
+            out("ERROR", f"relay unreachable: {getattr(e, 'reason', e)}")
+        if not ident.from_env:
+            for e in _cache_load():
+                out("INFO", f"cached token expires {e['expiresAt']}")
+    for n, kindname in ALIASES.items():
+        st = _alias_state(Path(me).parent, n)
+        out("WARN" if st in ("other-link", "blocked") else "INFO", f"alias {n} ({kindname}): {st}")
+    real = find_real("gh")
+    out("INFO" if real else "WARN", f"real gh: {real or 'not found on PATH'}")
+    helpers = subprocess.run(["git", "config", "--get-all", "credential.https://github.com.helper"], capture_output=True, text=True).stdout
+    out("INFO" if "paranoiac" in helpers else "WARN", "git credential helper for github.com: " + ("paranoiac configured" if "paranoiac" in helpers else "not configured (see `paranoiac alias`)"))
+    out("INFO", "hosts: " + ", ".join(f"{h}={k}" for h, k in HOST_KINDS.items()))
+    olds = sorted(Path(me).parent.glob(f"{NAME}.*+*"))
+    for p in olds:
+        if os.access(p, os.X_OK):
+            out("WARN", f"old version still executable: {p}")
+    if problems:
+        raise SystemExit(1)
+
+
+# ---- main ------------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog=NAME, description="get short-lived, scoped tokens from a key-provider")
+    ap.add_argument("--version", action="version", version=f"{NAME} {VERSION}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("register", aliases=["enroll"], help="enroll this machine with a provider (once)")
+    r.add_argument("--relay", required=True)
+    r.add_argument("--provider", required=True)
+    r.add_argument("--label")
+    r.add_argument("--timeout", type=int, default=600)
+    r.add_argument("--force", action="store_true")
+    r.set_defaults(fn=cmd_register)
+
+    t = sub.add_parser("token", aliases=["request-github-token"], help="print a token for a repo")
+    t.add_argument("--owner", required=True)
+    t.add_argument("--repo", required=True)
+    t.add_argument("--perm", action="append", default=[], metavar="NAME=LEVEL")
+    t.add_argument("--reason")
+    t.set_defaults(fn=cmd_token)
+
+    g = sub.add_parser("git-cred", aliases=["git-credential"], help="git credential helper")
+    g.add_argument("action", nargs="?", default="get")
+    g.set_defaults(fn=cmd_git_cred)
+
+    i = sub.add_parser("install", help="copy this file into place")
+    i.add_argument("--dest")
+    i.add_argument("--overwrite", action="store_true")
+    i.set_defaults(fn=cmd_install)
+
+    al = sub.add_parser("alias", help="list or install the alias bins")
+    al.add_argument("--dest")
+    al.add_argument("--install", metavar="NAME")
+    al.add_argument("--install-all", action="store_true")
+    al.set_defaults(fn=cmd_alias)
+
+    s = sub.add_parser("status", aliases=["doctor"], help="show the config in effect and warn about problems")
+    s.set_defaults(fn=cmd_status)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    setup_logging()
+    if os.environ.get(PROBE_ENV):
+        return 97  # a PATH probe from another paranoiac: we are not the real thing
+    prog = os.path.basename(sys.argv[0])
+    try:
+        if prog == "gh":
+            cmd_gh(argv)
+        if prog == "paranoiac-git-cred":
+            argv = ["git-cred", *argv]
+        if argv[:1] == ["gh"]:
+            cmd_gh(argv[1:])
+        a = build_parser().parse_args(argv)
+        a.fn(a)
+    except Die as e:
+        log.error("%s", e)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

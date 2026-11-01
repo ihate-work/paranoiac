@@ -3,7 +3,7 @@
  *
  * The PSK is *agreed*, never sent: X25519 between the provider's long-term key P
  * and the consumer's ephemeral key C, run through HKDF with the enrollment
- * context. The bash consumer (key-consumer/cmiw `enroll`) implements the consumer
+ * context. The bash consumer (workload-agent/paranoiac `register`) implements the consumer
  * half with openssl; the `consumer*` functions here mirror it for tests.
  */
 import { CRYPTO } from "@paranoiac/shared";
