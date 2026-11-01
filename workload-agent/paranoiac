@@ -682,7 +682,11 @@ def cmd_gh(args: list[str]) -> NoReturn:
     if not real:
         die("the real gh was not found on PATH (is it installed? is this program shadowing the only gh?)")
     env = dict(os.environ)
-    passthrough = not args or args[0] in ("--version", "--help", "-h", "help", "completion", "auth", "config", "version")
+    passthrough = not args or args[0] in ("--version", "--help", "-h", "help", "completion", "config", "version")
+    # `gh auth token|status` report the token in use, so they get ours; login/logout/setup-git/...
+    # manage gh's own stored credentials and must run untouched.
+    if args[:1] == ["auth"]:
+        passthrough = args[1:2] not in (["token"], ["status"])
     if not passthrough and not (env.get("GH_TOKEN") or env.get("GITHUB_TOKEN")):
         target = repo_from_args(args)
         if not target:

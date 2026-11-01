@@ -364,6 +364,31 @@ class Cli(Tmp):
         self.assertEqual(r.returncode, 1)
         self.assertIn("which repo", r.stderr)
 
+    def test_gh_auth_token_gets_ours_but_auth_login_is_untouched(self):
+        d = self.tmp / "realbin"
+        d.mkdir()
+        real = d / "gh"
+        real.write_text('#!/bin/sh\necho "real gh $* token=${GH_TOKEN:-none}"\n')
+        real.chmod(0o755)
+        mine = self.tmp / "mybin"
+        mine.mkdir()
+        (mine / "gh").symlink_to(BIN)
+        home = self.tmp / "home"
+        home.mkdir()
+        (home / "identity.json").write_text(json.dumps({"version": 2, "consumerId": "c_test", "psk": P.b64url(b"k" * 32), "relay": "http://127.0.0.1:9"}))
+        # a cached token for acme/widgets, so no relay is needed
+        with mock.patch.dict(os.environ, {"PARANOIAC_HOME": str(home)}):
+            ident = P.load_identity()
+            key = P._cache_key(ident, "github-app", "github.com", "acme", "widgets", {"contents": "write"})
+            P.cache_put(key, "ghs_cached", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600)))
+        env = {**os.environ, "PATH": f"{mine}{os.pathsep}{d}{os.pathsep}/usr/bin:/bin", "PARANOIAC_HOME": str(home), "GH_REPO": "acme/widgets"}
+        for sub in ("token", "status"):
+            r = subprocess.run([str(mine / "gh"), "auth", sub], capture_output=True, text=True, env=env, cwd=self.tmp)
+            self.assertEqual(r.stdout.strip(), f"real gh auth {sub} token=ghs_cached", r.stderr)
+        for sub in ("login", "logout", "setup-git"):
+            r = subprocess.run([str(mine / "gh"), "auth", sub], capture_output=True, text=True, env=env, cwd=self.tmp)
+            self.assertEqual(r.stdout.strip(), f"real gh auth {sub} token=none")
+
 
 if __name__ == "__main__":
     unittest.main()
