@@ -173,9 +173,7 @@ git config --global --add credential.https://github.com.helper '!paranoiac git-c
 paranoiac status                       # shows what is in effect and warns about problems
 ```
 
-With the `gh` alias ahead of the real gh on PATH, `gh` scopes a token to the repo from `-R`, `GH_REPO`
-or the clone's `origin` remote, and execs the real gh with `GH_TOKEN`. Tokens are cached (0600) until 5 min
-before they expire.
+With the `gh` alias ahead of the real gh on PATH, `gh` works out the repo from `PARANOIAC_REPO` or the clone's `origin` remote, sets `GH_TOKEN` (cached 0600 until 5 min before expiry) and execs the real gh with the original args. It knows nothing about gh's commands or flags: outside a clone, or with `GH_TOKEN` already set, it just execs gh.
 
 The helper always asks for `contents=write`, since git passes it no flags.
 `credential.useHttpPath` is required so the helper gets the `owner/repo` path

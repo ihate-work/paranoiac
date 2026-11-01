@@ -642,6 +642,7 @@ test("token cache: a second token for the same repo is served locally; the gh lo
   writeFileSync(join(real, "gh"), '#!/bin/sh\necho "gh $* token=$GH_TOKEN"\n', { mode: 0o755 });
   const g = await runCli(["gh", "api", "-R", "acme/widgets", "repos/acme/widgets"], {
     ...cached,
+    PARANOIAC_REPO: "acme/widgets", // the loader knows nothing about gh's -R
     PATH: `${bin}:${real}:${process.env.PATH}`,
   }).done;
   expect(g.code, g.stderr).toBe(0);

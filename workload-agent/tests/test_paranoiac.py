@@ -108,19 +108,33 @@ class Crypto(unittest.TestCase):
         self.assertIn("/dev/fd/", flat)
 
 
-class Remotes(unittest.TestCase):
+class Remotes(Tmp):
     def test_parse_remote_forms(self):
         for url in ("https://github.com/acme/widgets.git", "git@github.com:acme/widgets.git",
                     "ssh://git@github.com/acme/widgets", "https://github.com/acme/widgets/"):
             self.assertEqual(P.parse_remote(url), ("github.com", "acme", "widgets"), url)
         self.assertIsNone(P.parse_remote("not a url"))
 
-    def test_repo_from_args_precedence(self):
-        with mock.patch.dict(os.environ, {"GH_REPO": "env/repo"}):
-            self.assertEqual(P.repo_from_args(["issue", "list", "-R", "a/b"]), ("github.com", "a", "b"))
-            self.assertEqual(P.repo_from_args(["--repo=c/d"]), ("github.com", "c", "d"))
-            self.assertEqual(P.repo_from_args(["x"]), ("github.com", "env", "repo"))
-            self.assertEqual(P.repo_from_args(["-R", "ghe.example/o/r"]), ("ghe.example", "o", "r"))
+    def test_current_repo_env_then_origin(self):
+        repo = self.tmp / "r"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "remote", "add", "origin", "git@github.com:o/r.git"], cwd=repo, check=True)
+        here = os.getcwd()
+        os.chdir(repo)
+        try:
+            with mock.patch.dict(os.environ, {"GH_REPO": "ignored/repo"}):  # gh's own knobs mean nothing here
+                os.environ.pop("PARANOIAC_REPO", None)
+                self.assertEqual(P.current_repo(), ("github.com", "o", "r"))
+                os.environ["PARANOIAC_REPO"] = "a/b"
+                self.assertEqual(P.current_repo(), ("github.com", "a", "b"))
+                os.environ["PARANOIAC_REPO"] = "ghe.example/o/r"
+                self.assertEqual(P.current_repo(), ("ghe.example", "o", "r"))
+                os.environ["PARANOIAC_REPO"] = "nonsense"
+                with self.assertRaises(P.Die):
+                    P.current_repo()
+        finally:
+            os.chdir(here)
 
 
 class Identity(Tmp):
@@ -346,7 +360,7 @@ class Cli(Tmp):
         self.assertEqual(r.returncode, 1)
         self.assertIn("useHttpPath", r.stderr)
 
-    def test_gh_loader_execs_real_gh_with_passthrough(self):
+    def make_gh(self):
         d = self.tmp / "realbin"
         d.mkdir()
         real = d / "gh"
@@ -355,39 +369,40 @@ class Cli(Tmp):
         mine = self.tmp / "mybin"
         mine.mkdir()
         (mine / "gh").symlink_to(BIN)
-        env = {**os.environ, "PATH": f"{mine}{os.pathsep}{d}{os.pathsep}/usr/bin:/bin", "PARANOIAC_HOME": str(self.tmp / "home")}
-        r = subprocess.run([str(mine / "gh"), "--version"], capture_output=True, text=True, env=env)
-        self.assertEqual((r.returncode, r.stdout.strip()), (0, "real gh --version token=none"))
-        r = subprocess.run([str(mine / "gh"), "api", "user"], capture_output=True, text=True, env={**env, "GH_TOKEN": "mine"})
-        self.assertEqual(r.stdout.strip(), "real gh api user token=mine")  # an explicit token bypasses the loader
-        r = subprocess.run([str(mine / "gh"), "api", "user"], capture_output=True, text=True, env=env, cwd=self.tmp)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("which repo", r.stderr)
+        return mine, d
 
-    def test_gh_auth_token_gets_ours_but_auth_login_is_untouched(self):
-        d = self.tmp / "realbin"
-        d.mkdir()
-        real = d / "gh"
-        real.write_text('#!/bin/sh\necho "real gh $* token=${GH_TOKEN:-none}"\n')
-        real.chmod(0o755)
-        mine = self.tmp / "mybin"
-        mine.mkdir()
-        (mine / "gh").symlink_to(BIN)
+    def env_for(self, mine, real, **extra):
+        env = {**os.environ, "PATH": f"{mine}{os.pathsep}{real}{os.pathsep}/usr/bin:/bin", "PARANOIAC_HOME": str(self.tmp / "home")}
+        for k in ("GH_TOKEN", "GH_REPO", "PARANOIAC_REPO"):
+            env.pop(k, None)
+        return {**env, **extra}
+
+    def test_gh_loader_without_a_repo_just_execs_the_real_gh(self):
+        mine, real = self.make_gh()
+        r = subprocess.run([str(mine / "gh"), "--version"], capture_output=True, text=True, env=self.env_for(mine, real), cwd=self.tmp)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "real gh --version token=none"))
+        r = subprocess.run([str(mine / "gh"), "api", "user"], capture_output=True, text=True, env=self.env_for(mine, real), cwd=self.tmp)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "real gh api user token=none"))  # no repo: nothing set, never an error
+
+    def test_gh_loader_leaves_an_existing_gh_token_alone(self):
+        mine, real = self.make_gh()
+        r = subprocess.run([str(mine / "gh"), "api", "user"], capture_output=True, text=True,
+                           env=self.env_for(mine, real, GH_TOKEN="mine", PARANOIAC_REPO="a/b"), cwd=self.tmp)
+        self.assertEqual(r.stdout.strip(), "real gh api user token=mine")
+
+    def test_gh_loader_sets_the_token_for_every_command_when_it_has_a_repo(self):
+        mine, real = self.make_gh()
         home = self.tmp / "home"
         home.mkdir()
         (home / "identity.json").write_text(json.dumps({"version": 2, "consumerId": "c_test", "psk": P.b64url(b"k" * 32), "relay": "http://127.0.0.1:9"}))
-        # a cached token for acme/widgets, so no relay is needed
-        with mock.patch.dict(os.environ, {"PARANOIAC_HOME": str(home)}):
+        with mock.patch.dict(os.environ, {"PARANOIAC_HOME": str(home)}):  # a cached token: no relay needed
             ident = P.load_identity()
             key = P._cache_key(ident, "github-app", "github.com", "acme", "widgets", {"contents": "write"})
             P.cache_put(key, "ghs_cached", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600)))
-        env = {**os.environ, "PATH": f"{mine}{os.pathsep}{d}{os.pathsep}/usr/bin:/bin", "PARANOIAC_HOME": str(home), "GH_REPO": "acme/widgets"}
-        for sub in ("token", "status"):
-            r = subprocess.run([str(mine / "gh"), "auth", sub], capture_output=True, text=True, env=env, cwd=self.tmp)
-            self.assertEqual(r.stdout.strip(), f"real gh auth {sub} token=ghs_cached", r.stderr)
-        for sub in ("login", "logout", "setup-git"):
-            r = subprocess.run([str(mine / "gh"), "auth", sub], capture_output=True, text=True, env=env, cwd=self.tmp)
-            self.assertEqual(r.stdout.strip(), f"real gh auth {sub} token=none")
+        env = self.env_for(mine, real, PARANOIAC_REPO="acme/widgets")
+        for args in (["auth", "token"], ["auth", "login"], ["--version"], ["api", "-R", "other/repo", "x"]):
+            r = subprocess.run([str(mine / "gh"), *args], capture_output=True, text=True, env=env, cwd=self.tmp)
+            self.assertEqual(r.stdout.strip(), f"real gh {' '.join(args)} token=ghs_cached", r.stderr)  # no gh knowledge: uniform
 
 
 if __name__ == "__main__":

@@ -50,15 +50,22 @@ Dispatch is by `basename(argv[0])` first (`gh`, `paranoiac-git-cred`), then by s
   lines). It never runs them. `--install NAME` / `--install-all` creates only the symlinks.
 - A real, non-paranoiac file at the alias path is never overwritten.
 
-## `gh` chain loader
+## Chain loaders (`gh`, later tofu/ssh/...)
 
-1. Walk `$PATH` for `gh` candidates; skip any whose `realpath` is this file. A candidate counts
-   as real gh iff `gh --version` exits 0 (with the loader disabled via an env guard so it can't
-   recurse). Nothing found → exit with a clear error.
-2. Resolve owner/repo (flag, env, then git origin). Look in the token cache; on a miss, request
-   a token (provider approval).
-3. `os.execve` the real gh with `GH_TOKEN` set. No process is left holding the token.
-   An existing `GH_TOKEN` in the environment is respected and skips the lookup **(confirm)**.
+A loader only sets env and execs. The only tool-specific thing in our code is the probe that finds
+the real binary (`gh --version`). No flags, subcommands or tool env vars (other than the token
+variable we must set) are interpreted.
+
+1. Walk `$PATH` for the tool, skipping any candidate whose `realpath` is this file; it counts as
+   real iff `--version` exits 0 (the probe runs with an env guard so another paranoiac can't recurse).
+   Nothing found → clear error.
+2. Work out the repo: `PARANOIAC_REPO` (our own knob), else the cwd's git `origin`. If found and the
+   host is known, request (or take from the cache) a token and set `GH_TOKEN`. If not found, the host
+   is unknown, or `GH_TOKEN` is already set: set nothing.
+3. `os.execve` the real binary with the original args, no matter what.
+
+Consequences, by design: `gh -R other/repo` still gets the cwd repo's token, every command inside a
+clone asks for a token (cached ~55 min), and commands like `gh auth login` need the real gh path.
 
 ## Deadlines (instants, not periods)
 

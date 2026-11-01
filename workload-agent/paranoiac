@@ -9,7 +9,7 @@ through a blind relay. This file is the whole client: copy it anywhere and run i
   paranoiac register --relay URL [--provider ID] [--label NAME]   # once; alias: enroll. No --provider: pick from the relay's public providers
   paranoiac token --owner O --repo R [--perm k=v]... [--reason ...]
   paranoiac git-cred get                  # git credential helper (alias bin: paranoiac-git-cred)
-  paranoiac gh ...                        # chain-loads the real gh with GH_TOKEN (alias bin: gh)
+  paranoiac gh ...                        # sets GH_TOKEN, execs the real gh, nothing else (alias bin: gh)
   paranoiac install [--dest DIR]          # copy this file into place (default ~/.local/bin)
   paranoiac alias [--install NAME | --install-all]
   paranoiac status                        # doctor
@@ -652,24 +652,17 @@ def find_real(name: str) -> str | None:
     return None
 
 
-def repo_from_args(args: list[str]) -> tuple[str, str, str] | None:
-    """(host, owner, repo) from gh's `-R/--repo`, then GH_REPO, then the cwd's origin remote."""
-    spec = None
-    for i, x in enumerate(args):
-        if x in ("-R", "--repo") and i + 1 < len(args):
-            spec = args[i + 1]
-        elif x.startswith("--repo="):
-            spec = x.split("=", 1)[1]
-        elif x.startswith("-R") and len(x) > 2:
-            spec = x[2:]
-    spec = spec or os.environ.get("GH_REPO")
+def current_repo() -> tuple[str, str, str] | None:
+    """(host, owner, repo) this process is working in: `PARANOIAC_REPO` (owner/repo, or
+    host/owner/repo), else the cwd's git `origin`. Deliberately knows nothing about gh's flags."""
+    spec = os.environ.get("PARANOIAC_REPO")
     if spec:
         p = spec.split("/")
         if len(p) == 2:
-            return os.environ.get("GH_HOST", "github.com").lower(), p[0], p[1]
+            return "github.com", p[0], p[1]
         if len(p) == 3:
             return p[0].lower(), p[1], p[2]
-        die(f"cannot parse repo {spec!r}; expected OWNER/REPO")
+        die(f"cannot parse PARANOIAC_REPO={spec!r}; expected OWNER/REPO")
     try:
         url = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
@@ -678,25 +671,22 @@ def repo_from_args(args: list[str]) -> tuple[str, str, str] | None:
 
 
 def cmd_gh(args: list[str]) -> NoReturn:
+    """Chain loader: set GH_TOKEN when we can work out a repo, then exec the real gh with the
+    original args. Nothing about gh's commands lives here; the only gh-specific act is the
+    `--version` probe that finds the real binary."""
     real = find_real("gh")
     if not real:
         die("the real gh was not found on PATH (is it installed? is this program shadowing the only gh?)")
     env = dict(os.environ)
-    passthrough = not args or args[0] in ("--version", "--help", "-h", "help", "completion", "config", "version")
-    # `gh auth token|status` report the token in use, so they get ours; login/logout/setup-git/...
-    # manage gh's own stored credentials and must run untouched.
-    if args[:1] == ["auth"]:
-        passthrough = args[1:2] not in (["token"], ["status"])
-    if not passthrough and not (env.get("GH_TOKEN") or env.get("GITHUB_TOKEN")):
-        target = repo_from_args(args)
-        if not target:
-            die("cannot tell which repo to scope the token to; pass -R OWNER/REPO, set GH_REPO, or run inside a clone with an origin remote")
+    if not env.get("GH_TOKEN") and (target := current_repo()):
         host, owner, repo = target
-        kind = HOST_KINDS.get(host)
-        if not kind:
-            die(f"no token provider is configured for host {host}")
-        perms = parse_perms([p for p in os.environ.get("PARANOIAC_GH_PERMS", "").split(",") if p]) or None
-        env["GH_TOKEN"], _ = request_token(owner, repo, f"gh for {owner}/{repo}", perms, kind=kind, host=host)
+        if kind := HOST_KINDS.get(host):
+            perms = parse_perms([p for p in os.environ.get("PARANOIAC_GH_PERMS", "").split(",") if p]) or None
+            env["GH_TOKEN"], _ = request_token(owner, repo, f"gh for {owner}/{repo}", perms, kind=kind, host=host)
+        else:
+            log.debug("no token provider for host %s; running gh as is", host)
+    else:
+        log.debug("no repo or GH_TOKEN already set; running gh as is")
     os.execve(real, [real, *args], env)
 
 
