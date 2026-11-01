@@ -258,6 +258,49 @@ class Aliases(Tmp):
         self.assertEqual(list(d.iterdir()), [])
 
 
+class GitSetup(Tmp):
+    """`alias` prints (never runs) the git side; it spots an insteadOf that hides the helper."""
+
+    def git(self, cwd, *args, env=None):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env={**os.environ, **(env or {})})
+
+    def output(self, cwd, genv):
+        out = subprocess.run([sys.executable, "-I", str(BIN), "alias", "--dest", str(self.tmp / "bin")],
+                             cwd=cwd, capture_output=True, text=True, env={**os.environ, **genv})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout
+
+    def test_local_and_global_commands_and_block(self):
+        glob = self.tmp / "gitconfig"
+        glob.write_text("")
+        out = self.output(self.tmp, {"GIT_CONFIG_GLOBAL": str(glob), "HOME": str(self.tmp)})
+        self.assertIn("THIS repo only", out)
+        self.assertIn("git config --local credential.https://github.com.useHttpPath true", out)
+        self.assertIn("git config --global credential.https://github.com.useHttpPath true", out)
+        self.assertIn("--add credential.https://github.com.helper", out)
+        self.assertIn('[credential "https://github.com"]', out)
+        self.assertIn("helper = !", out)
+        self.assertNotIn("insteadOf", out)  # nothing rewritten: no warning
+        self.assertEqual(glob.read_text(), "")  # printed, never run
+
+    def test_insteadof_rewrite_is_flagged_with_the_fix(self):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        glob = self.tmp / "gitconfig"
+        glob.write_text('[url "ssh://git@github.com/acme"]\n\tinsteadOf = https://github.com/acme\n')
+        env = {"GIT_CONFIG_GLOBAL": str(glob), "HOME": str(self.tmp)}
+        self.git(repo, "init", "-q", env=env)
+        self.git(repo, "remote", "add", "origin", "https://github.com/acme/widgets.git", env=env)
+        out = self.output(repo, env)
+        self.assertIn("a url.*.insteadOf rewrites it", out)
+        self.assertIn("git config --local url.https://github.com/acme/widgets.insteadOf https://github.com/acme/widgets", out)
+        self.assertIn('[url "https://github.com/acme/widgets"]', out)
+        # applying the printed fix makes git use https again
+        self.git(repo, "config", "--local", "url.https://github.com/acme/widgets.insteadOf", "https://github.com/acme/widgets", env=env)
+        eff = subprocess.run(["git", "ls-remote", "--get-url", "origin"], cwd=repo, capture_output=True, text=True, env={**os.environ, **env}).stdout.strip()
+        self.assertEqual(eff, "https://github.com/acme/widgets.git")
+
+
 class FindReal(Tmp):
     def fake(self, d, name, code, body="exit 0"):
         d.mkdir(exist_ok=True)

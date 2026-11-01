@@ -40,6 +40,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -794,9 +795,67 @@ def cmd_alias(a: argparse.Namespace) -> None:
         print(f'  export PATH="{d}:$PATH"          # {d} is not on PATH')
     elif (w := shutil.which("gh")) and os.path.realpath(w) != os.path.realpath(__file__) and (d / "gh").exists():
         print(f"  note: `gh` currently resolves to {w}, not this loader; put {d} earlier in PATH")
-    print("  git config --global credential.https://github.com.useHttpPath true")
-    print("  git config --global credential.https://github.com.helper 'cache --timeout=3000'")
-    print("  git config --global --add credential.https://github.com.helper '!paranoiac git-cred'")
+    print_git_setup()
+
+
+def _helper_cmd() -> str:
+    """How git should invoke us: by name if that resolves to this file, else by full path."""
+    found = shutil.which(NAME)
+    if found and os.path.realpath(found) == os.path.realpath(__file__):
+        return NAME
+    return shlex.quote(os.path.realpath(__file__))
+
+
+def git_config_pairs(host: str) -> list[tuple[str, str]]:
+    return [("useHttpPath", "true"), ("helper", "cache --timeout=3000"), ("helper", f"!{_helper_cmd()} git-cred")]
+
+
+def _git(*args: str) -> str:
+    try:
+        return subprocess.run(["git", *args], capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def rewritten_remote() -> tuple[str, str] | None:
+    """(configured url, effective url) of this repo's origin when a url.<x>.insteadOf changes it
+    (the usual cause of a credential helper that is never called: https quietly becomes ssh)."""
+    configured, effective = _git("config", "--get", "remote.origin.url"), _git("ls-remote", "--get-url", "origin")
+    return (configured, effective) if configured and effective and configured != effective else None
+
+
+def print_git_setup() -> None:
+    """Printed, never run: the git side of this setup, for this repo and for all repos."""
+    in_repo = _git("rev-parse", "--is-inside-work-tree") == "true"
+    for host in HOST_KINDS:
+        pairs = git_config_pairs(host)
+        section = f"credential.https://{host}"
+
+        def cmds(prefix: str) -> list[str]:
+            out, seen = [], set()
+            for k, v in pairs:
+                out.append(f"{prefix} {'--add ' if k in seen else ''}{section}.{k} {shlex.quote(v)}")
+                seen.add(k)
+            return out
+
+        print(f"\ngit, THIS repo only{'' if in_repo else ' (run inside the clone)'} -> .git/config:")
+        print("\n".join(f"  {c}" for c in cmds("git config --local")))
+        rw = rewritten_remote() if in_repo else None
+        if rw:
+            conf = rw[0].removesuffix(".git")
+            print(f"  # warning: origin is {rw[0]} but git uses {rw[1]} (a url.*.insteadOf rewrites it, so the helper is never called).")
+            print("  # pin this repo's URL to itself; the longest match wins:")
+            print(f"  git config --local {shlex.quote(f'url.{conf}.insteadOf')} {shlex.quote(conf)}")
+        print(f"git, ALL repos -> ~/.gitconfig:")
+        print("\n".join(f"  {c}" for c in cmds("git config --global")))
+        print("or paste this block into .git/config (this repo) or ~/.gitconfig (all repos):")
+        print(f'  [credential "https://{host}"]')
+        for k, v in pairs:
+            print(f"  \t{k} = {v}")
+        if rw:
+            conf = rw[0].removesuffix(".git")
+            print(f'  [url "{conf}"]')
+            print(f"  \tinsteadOf = {conf}")
 
 
 # ---- status / doctor -----------------------------------------------------------------
@@ -852,6 +911,8 @@ def cmd_status(a: argparse.Namespace) -> None:
     out("INFO" if real else "WARN", f"real gh: {real or 'not found on PATH'}")
     helpers = subprocess.run(["git", "config", "--get-all", "credential.https://github.com.helper"], capture_output=True, text=True).stdout
     out("INFO" if "paranoiac" in helpers else "WARN", "git credential helper for github.com: " + ("paranoiac configured" if "paranoiac" in helpers else "not configured (see `paranoiac alias`)"))
+    if (rw := rewritten_remote()) and "paranoiac" in helpers:
+        out("WARN", f"origin is {rw[0]} but git uses {rw[1]}: a url.*.insteadOf rewrites it, so the credential helper is never called (see `paranoiac alias`)")
     out("INFO", "hosts: " + ", ".join(f"{h}={k}" for h, k in HOST_KINDS.items()))
     olds = sorted(Path(me).parent.glob(f"{NAME}.*+*"))
     for p in olds:
