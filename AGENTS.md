@@ -28,7 +28,7 @@ Run from the repo root:
 
 ```sh
 pnpm typecheck          # typecheck every package
-make api                # relay only: migrate local D1 + wrangler dev (http://localhost:8787); `make api-reset` wipes the local D1; `make api HOST=0.0.0.0 [PORT=n]` binds all interfaces (trusted network only: open endpoints are per-IP rate limited and consumers are unauthenticated; the limiter keys on cf-connecting-ip, empty locally, so all clients share one bucket)
+make api                # relay only: migrate local D1 + wrangler dev (http://localhost:8787); `make api-reset` wipes the local D1; `make api` binds 0.0.0.0 by default, `make api HOST=127.0.0.1 [PORT=n]` for loopback only (trusted network only: open endpoints are per-IP rate limited and consumers are unauthenticated; the limiter keys on cf-connecting-ip, empty locally, so all clients share one bucket)
 pnpm dev:webui          # vite dev      (proxies relay paths -> :8787)
 pnpm provider --config key-provider.yaml   # headless key-provider daemon + REPL
 ```
