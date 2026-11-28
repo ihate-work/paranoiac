@@ -34,7 +34,9 @@ A token is still a secret credential you don't want to leak. Yet a stolen token 
 - issue token and send back to agent, after the request aprpoved
 - allow user to set auto-reproval condition
     - conditions can be based on the repo, the agent's identity, frequency etc)
-- allow user to manually approval a request
+- allow user to approval a request when the auto approve condition don't match
+    - a click or input in UI
+    - OR, 3FA (passkey etc)
 
 ### Workload Agent
 
