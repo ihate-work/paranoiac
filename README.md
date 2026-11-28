@@ -6,14 +6,14 @@ A zero-trust, 2FA protected token broker.
 
 Token: a short-lived opaque string, for a [workload identity](https://www.paloaltonetworks.com/cyberpedia/what-is-workload-identity).
 
-Permanent Secret: The secret required to issue a token. High value and often permament. It never leaves a Provider.
+Permanent Secret: The secret required to issue a token. High critical and often permament. It never leaves a Provider.
 
-Workload Agent: what requests token from a Provider, through a *server*
+Workload Agent: what requests token from a Provider, for the token's consumer workload identity, through a *server*.
 
 Provider: an implementation that turns a Secret into a Token for one upstream service. Each provider defines its own secret format, token type, and scoping rules. Today the only provider is
 
 Server: the bus allowing workload / provider to communicate.
-- A server CAN be just a wrapper of on public transport like [ntfy](https://ntfy.sh).
+- A server CAN be just a protocol running on public, even shared transport like [ntfy](https://ntfy.sh).
 - A server CAN be stateful for audit purpose.
 
 A token is still a secret credential you don't want to leak. Yet a stolen token would have much smaller blast radius, limited by the token's fine grained scope and short TTL.
