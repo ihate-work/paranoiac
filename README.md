@@ -6,13 +6,13 @@ A zero-trust, 2FA protected token broker.
 
 Token: a short-lived opaque string, for a [workload identity](https://www.paloaltonetworks.com/cyberpedia/what-is-workload-identity).
 
-Permanent Secret: The secret required to issue a token. High critical and often permament. It never leaves a Provider.
+Permanent Secret: The secret required to issue a token. Highly critical and often permament. It never leaves a Provider.
 
-Workload Agent: what requests token from a Provider, for the token's consumer workload identity, through a *server*.
+Workload Agent: what requests token from a Provider, for the token's consumer workload identity, through a *Server*.
 
 Provider: an implementation that turns a Secret into a Token for one upstream service. Each provider defines its own secret format, token type, and scoping rules. Today the only provider is
 
-Server: the bus allowing workload / provider to communicate.
+Server: the bus allowing workload agent / provider to communicate.
 - A server CAN be just a protocol running on public, even shared transport like [ntfy](https://ntfy.sh).
 - A server CAN be stateful for audit purpose.
 
@@ -28,15 +28,15 @@ A token is still a secret credential you don't want to leak. Yet a stolen token 
 
 - be visible, for a workload agent to register
     - A provider should only be visible shortly, to reduce the attack surface
-- print pairing instructions (should include a short lived nonce)
-- allow a workload agent to request for a token
+- show pairing instructions (will include its own address, should only be valid shortly)
+- allow a paired workload agent to request for a token
     - e.g. a gh token for use in a repo
-- issue token and send back to agent, after the request aprpoved
-- allow user to set auto-reproval condition
+- allow user to set auto-approve condition
     - conditions can be based on the repo, the agent's identity, frequency etc)
 - allow user to approval a request when the auto approve condition don't match
     - a click or input in UI
-    - OR, 3FA (passkey etc)
+    - OR, more auth factor (passphrase, FIDO passkey , etc)
+- issue token and send back to agent, after the request aprpoved
 
 ### Workload Agent
 
@@ -46,8 +46,8 @@ A token is still a secret credential you don't want to leak. Yet a stolen token 
     - like `git-cred-helper` or `gh`
 - provide chain loading for the tokens' consumer
     - like `AGENT exec-with-token --in-env ENV_VAR -- CONSUMER ...`
-- allow token be written to file, for use cases not supported by the 2 above
-- optionally, cache short-lived token, encrypted
+- allow token be written to file, as a hatch for use cases not supported by the 2 above
+- optionally, cache token in encrypted storage
 
 ### Server
 
@@ -64,6 +64,8 @@ A token is still a secret credential you don't want to leak. Yet a stolen token 
             - After the grace period, the old key pair MUST NOT be used or recognized again.
 - token request and token MUST be sent encrypted, encrypted with the recipent's public key
     - To guard against MITM
+- A provider's secret MUST NOT levave the provider
+- A token MUST NOT be visible to parties other than the provider, the workflow agent, and the workload.
 
 ## Features
 
